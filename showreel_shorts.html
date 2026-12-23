@@ -1,0 +1,1104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ANTIGRAVITY — Motion Showreel 2026 (9:16 Shorts)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: #050608;
+    color: #f4f1ea;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #stage {
+    position: relative;
+    width: 100vw; height: 100vh;
+    display: flex; align-items: center; justify-content: center;
+  }
+  canvas#c {
+    width: 1080px; height: 1920px;
+    max-width: 100vw; max-height: 100vh;
+    aspect-ratio: 9 / 16;
+    display: block;
+    background: #07080b;
+    box-shadow: 0 30px 90px rgba(0,0,0,0.75);
+  }
+  body.headless canvas#c {
+    width: 1080px !important; height: 1920px !important;
+    max-width: none !important; max-height: none !important;
+    box-shadow: none !important;
+  }
+  body.headless #stage {
+    width: 1080px; height: 1920px;
+    justify-content: flex-start; align-items: flex-start;
+  }
+  body.headless #hud { display: none !important; }
+  #hud {
+    position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 12px;
+    background: rgba(12,14,19,0.82); backdrop-filter: blur(12px);
+    border: 1px solid rgba(244,241,234,0.14);
+    border-radius: 999px; padding: 8px 16px;
+    font-size: 12px; letter-spacing: 0.08em; z-index: 20;
+  }
+  #hud button {
+    background: #ff3b1f; color: #f4f1ea; border: none;
+    border-radius: 999px; padding: 6px 14px;
+    font-weight: 700; font-size: 11px; letter-spacing: 0.1em;
+    cursor: pointer; text-transform: uppercase;
+  }
+  #hud input[type=range] { width: 180px; accent-color: #ff3b1f; cursor: pointer; }
+  #hud span { font-family: 'Consolas', monospace; opacity: 0.85; min-width: 72px; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c" width="1080" height="1920"></canvas>
+</div>
+<div id="hud">
+  <button id="playBtn">Play</button>
+  <input id="scrub" type="range" min="0" max="1199" value="0" />
+  <span id="tc">00:00.00</span>
+</div>
+<audio id="aud" src="output/soundtrack.wav" preload="auto"></audio>
+
+<script>
+(() => {
+  'use strict';
+
+  // True vertical 9:16 canvas dimensions (YouTube Shorts / Reels / TikTok)
+  const W = 1080, H = 1920;
+  const CX = W * 0.5, CY = 900; // Slightly above exact center for mobile safe zone!
+  const FPS = 60;
+  const DURATION = 20.0;
+  const TOTAL_FRAMES = 1200;
+
+  // Color Palette — Swiss Brutalist x Neon Obsidian
+  const C = {
+    bg: '#07080B',
+    bone: '#F4F1EA',
+    ink: '#0A0B0E',
+    accent: '#FF3B1F',
+    lime: '#D6FF3F',
+    cyan: '#3BF0FF',
+    indigo: '#4255FF',
+    slate: '#8A93A6',
+    grid: 'rgba(244,241,234,0.10)',
+    gridDark: 'rgba(10,11,14,0.12)',
+  };
+
+  const FONT_DISP = "'Bahnschrift', 'Segoe UI', 'Arial Black', sans-serif";
+  const FONT_MONO = "'Consolas', 'Courier New', monospace";
+  const FONT_SERIF = "'Georgia', 'Times New Roman', serif";
+
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  const bufCanvas = document.createElement('canvas');
+  bufCanvas.width = W; bufCanvas.height = H;
+  const bctx = bufCanvas.getContext('2d');
+
+  // Pre-rendered film grain tiles
+  const GRAIN_SIZE = 256;
+  const grainTiles = [];
+  let gSeed = 4242;
+  const randG = () => { gSeed = (gSeed * 1664525 + 1013904223) >>> 0; return gSeed / 4294967296; };
+  for (let k = 0; k < 4; k++) {
+    const gc = document.createElement('canvas');
+    gc.width = GRAIN_SIZE; gc.height = GRAIN_SIZE;
+    const gx = gc.getContext('2d');
+    const img = gx.createImageData(GRAIN_SIZE, GRAIN_SIZE);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const v = Math.floor(randG() * 255);
+      d[i] = v; d[i+1] = v; d[i+2] = v; d[i+3] = 24;
+    }
+    gx.putImageData(img, 0, 0);
+    grainTiles.push(gc);
+  }
+
+  function mulberry32(a) {
+    return function() {
+      let t = a += 0x6D2B79F5;
+      t = Math.imul(t ^ t >>> 15, t | 1);
+      t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  const rDust = mulberry32(202699);
+  const DUST = Array.from({ length: 130 }, () => ({
+    x: rDust() * W, y: rDust() * H, r: 0.7 + rDust() * 2.2,
+    spd: 8 + rDust() * 28, ph: rDust() * Math.PI * 2, a: 0.12 + rDust() * 0.44,
+  }));
+  const rConf = mulberry32(77113);
+  const CONFETTI = Array.from({ length: 40 }, () => ({
+    ang: rConf() * Math.PI * 2, spd: 140 + rConf() * 340,
+    len: 8 + rConf() * 16, w: 2 + rConf() * 4, spin: (rConf() - 0.5) * 10,
+    col: [C.accent, C.cyan, C.bone, C.lime][Math.floor(rConf() * 4)],
+  }));
+
+  // Easing & math
+  const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const invLerp = (a, b, v) => clamp((v - a) / (b - a), 0, 1);
+  const easeOutCubic = t => 1 - Math.pow(1 - t, 3);
+  const easeInCubic = t => t * t * t;
+  const easeInOutCubic = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  const easeOutExpo = t => t >= 1 ? 1 : 1 - Math.pow(2, -10 * t);
+  const easeInExpo = t => t <= 0 ? 0 : Math.pow(2, 10 * t - 10);
+  const easeInOutQuint = t => t < 0.5 ? 16 * t * t * t * t * t : 1 - Math.pow(-2 * t + 2, 5) / 2;
+  const easeOutBack = (t, s = 1.70158) => 1 + (s + 1) * Math.pow(t - 1, 3) + s * Math.pow(t - 1, 2);
+  const hash1 = n => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+
+  function env(name, frameIdx) {
+    const bd = window.BEAT_DATA;
+    if (bd && bd[name]) return bd[name][Math.max(0, Math.min(bd[name].length - 1, frameIdx))];
+    const t = frameIdx / FPS, bf = (t * 2) % 1;
+    if (name === 'kick') return Math.exp(-bf * 6.5);
+    if (name === 'snare') return Math.exp(-(((t + 0.5) * 1) % 1) * 7.5);
+    if (name === 'drop') return (t >= 14.5 && t < 17) ? Math.exp(-((t * 4) % 1) * 6) : 0;
+    return 0.4 + 0.4 * Math.exp(-bf * 5);
+  }
+
+  function roundRect(g, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    g.beginPath();
+    g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r); g.closePath();
+  }
+
+  function trackedText(g, text, x, y, spacing = 0, align = 'center') {
+    if (!spacing) { g.textAlign = align; g.fillText(text, x, y); return; }
+    const chars = [...text];
+    const widths = chars.map(ch => g.measureText(ch).width);
+    const totalW = widths.reduce((a, b) => a + b, 0) + spacing * (chars.length - 1);
+    let cx = align === 'center' ? x - totalW / 2 : (align === 'right' ? x - totalW : x);
+    g.textAlign = 'left';
+    for (let i = 0; i < chars.length; i++) {
+      g.fillText(chars[i], cx, y);
+      cx += widths[i] + spacing;
+    }
+  }
+
+  function drawStaggeredWord(g, word, cx, cy, tLocal, opts = {}) {
+    const {
+      size = 190, weight = '700', font = FONT_DISP,
+      color = C.bone, stagger = 0.032, dur = 0.44,
+      spacing = 8, fromY = 1.05, outline = false, strokeW = 2.5, exitP = 0,
+    } = opts;
+    g.save();
+    g.font = `${weight} ${size}px ${font}`;
+    g.textBaseline = 'middle';
+    const chars = [...word];
+    const widths = chars.map(ch => g.measureText(ch).width);
+    const totalW = widths.reduce((a, b) => a + b, 0) + spacing * (chars.length - 1);
+    let x = cx - totalW / 2;
+    const maskH = size * 1.18;
+    for (let i = 0; i < chars.length; i++) {
+      const p = clamp((tLocal - i * stagger) / dur, 0, 1);
+      const e = easeOutExpo(p);
+      const ex = easeInCubic(clamp(exitP * 1.3 - i * 0.04, 0, 1));
+      const yOff = (1 - e) * size * fromY - ex * size * 1.15;
+      g.save();
+      g.beginPath(); g.rect(x - 16, cy - maskH / 2, widths[i] + 32, maskH); g.clip();
+      g.translate(x + widths[i] / 2, cy + yOff);
+      g.scale(1, lerp(1.22, 1.0, e));
+      g.textAlign = 'center';
+      if (outline) { g.strokeStyle = color; g.lineWidth = strokeW; g.strokeText(chars[i], 0, 4); }
+      else { g.fillStyle = color; g.fillText(chars[i], 0, 4); }
+      g.restore();
+      x += widths[i] + spacing;
+    }
+    g.restore();
+  }
+
+  function drawGrid(g, color, step = 108, alpha = 1) {
+    g.save(); g.globalAlpha = alpha; g.strokeStyle = color; g.lineWidth = 1; g.beginPath();
+    for (let x = (W % step) / 2; x < W; x += step) { g.moveTo(x, 0); g.lineTo(x, H); }
+    for (let y = (H % step) / 2; y < H; y += step) { g.moveTo(0, y); g.lineTo(W, y); }
+    g.stroke(); g.restore();
+  }
+
+  function drawCrosshair(g, x, y, s, color, a = 1) {
+    g.save(); g.globalAlpha = a; g.strokeStyle = color; g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(x - s, y); g.lineTo(x + s, y); g.moveTo(x, y - s); g.lineTo(x, y + s); g.stroke();
+    g.restore();
+  }
+
+  // =========================================================
+  // SCENE 1 (0.00 - 2.00s): KINETIC IGNITION (9:16 HOOK)
+  // =========================================================
+  function scene1Ignition(g, t, f) {
+    const kick = env('kick', f), snare = env('snare', f);
+    g.fillStyle = C.bg; g.fillRect(0, 0, W, H);
+
+    const aura = g.createRadialGradient(CX, CY, 40, CX, CY, 780);
+    aura.addColorStop(0, `rgba(255,59,31,${0.16 + 0.16 * kick})`);
+    aura.addColorStop(0.5, 'rgba(255,59,31,0.03)');
+    aura.addColorStop(1, 'rgba(7,8,11,0)');
+    g.fillStyle = aura; g.fillRect(0, 0, W, H);
+
+    const gridP = easeOutExpo(invLerp(0.08, 0.72, t));
+    drawGrid(g, C.grid, 108, gridP * 0.85);
+    if (gridP > 0.2) {
+      const ca = invLerp(0.2, 0.75, t) * 0.45;
+      for (const gx of [216, 864]) for (const gy of [420, 1380]) drawCrosshair(g, gx, gy, 12, C.bone, ca);
+    }
+
+    // Concentric precision reticle
+    const ringP = easeOutExpo(invLerp(0.05, 0.85, t));
+    g.save(); g.translate(CX, CY);
+    g.strokeStyle = 'rgba(244,241,234,0.16)'; g.lineWidth = 1.5;
+    g.beginPath(); g.arc(0, 0, 360 * ringP + kick * 14, 0, Math.PI * 2); g.stroke();
+    g.save(); g.rotate(t * 0.45);
+    g.strokeStyle = C.accent; g.lineWidth = 3.5; g.setLineDash([42, 26]);
+    g.beginPath(); g.arc(0, 0, 425 * ringP, 0, Math.PI * 1.45 * ringP); g.stroke(); g.setLineDash([]);
+    g.restore();
+    g.save(); g.rotate(-t * 0.65);
+    g.strokeStyle = `rgba(244,241,234,${invLerp(0.2, 0.65, t) * 0.5})`; g.lineWidth = 1.5;
+    for (let i = 0; i < 48; i++) {
+      const a = (i / 48) * Math.PI * 2, r0 = i % 6 === 0 ? 378 : 388;
+      g.beginPath(); g.moveTo(Math.cos(a) * r0, Math.sin(a) * r0); g.lineTo(Math.cos(a) * 402, Math.sin(a) * 402); g.stroke();
+    }
+    g.restore(); g.restore();
+
+    // Laser beam draw-in
+    if (t < 0.75) {
+      const lw = easeOutExpo(invLerp(0.0, 0.28, t)) * W;
+      const la = 1 - easeInCubic(invLerp(0.32, 0.75, t));
+      const thick = Math.max(2, (1 - invLerp(0.18, 0.55, t)) * 18);
+      g.save(); g.globalAlpha = la; g.fillStyle = C.accent; g.shadowColor = C.accent; g.shadowBlur = 32;
+      g.fillRect(CX - lw / 2, CY - thick / 2, lw, thick); g.restore();
+    }
+
+    // Kicker label
+    const kP = easeOutExpo(invLerp(0.32, 0.82, t));
+    g.save(); g.globalAlpha = kP * (1 - invLerp(1.62, 1.85, t));
+    g.fillStyle = C.accent; g.font = `700 22px ${FONT_MONO}`; g.textBaseline = 'middle';
+    trackedText(g, 'SHOWREEL // 2026', CX, CY - 235 + (1 - kP) * 16, 10);
+    g.restore();
+
+    // Hero MOTION (0.24 - 1.38) -> stacked REEL / '26 (1.18 - 2.00)
+    const flipP = invLerp(1.18, 1.38, t);
+    if (t < 1.42) {
+      g.save(); g.translate(CX, CY); g.scale(1 + kick * 0.03, 1 + kick * 0.03);
+      if (t >= 0.45 && t < 1.25) {
+        g.save(); g.globalAlpha = 0.16 + 0.18 * kick;
+        drawStaggeredWord(g, 'MOTION', 0, -165, t - 0.30, { size: 195, color: C.bone, outline: true, strokeW: 2, spacing: 10, exitP: flipP });
+        drawStaggeredWord(g, 'MOTION', 0, 165, t - 0.34, { size: 195, color: C.accent, outline: true, strokeW: 2, spacing: 10, exitP: flipP });
+        g.restore();
+      }
+      drawStaggeredWord(g, 'MOTION', 0, 0, t - 0.24, { size: 222, color: C.bone, spacing: 12, dur: 0.40, stagger: 0.028, exitP: flipP });
+      g.restore();
+    }
+
+    if (t >= 1.18) {
+      const t2 = t - 1.18;
+      const slam = 1 + (1 - easeOutBack(clamp(t2 / 0.32), 1.85)) * 0.3 + snare * 0.03;
+      g.save(); g.translate(CX, CY); g.scale(slam, slam);
+      drawStaggeredWord(g, 'REEL', 0, -108, t2, { size: 255, color: C.bone, spacing: 20, dur: 0.32, stagger: 0.024 });
+      const sw = easeOutExpo(invLerp(0.08, 0.32, t2)) * 460;
+      g.fillStyle = C.accent; g.fillRect(-sw / 2, 16, sw, 200);
+      drawStaggeredWord(g, "'26", 0, 120, t2 - 0.05, { size: 215, color: C.bone, spacing: 18, dur: 0.30, stagger: 0.024 });
+      g.restore();
+    }
+
+    const bP = easeOutExpo(invLerp(0.42, 0.95, t));
+    g.save(); g.globalAlpha = bP * (1 - invLerp(1.62, 1.9, t));
+    g.fillStyle = C.slate; g.font = `400 18px ${FONT_MONO}`; g.textBaseline = 'middle';
+    trackedText(g, 'DIRECTION  ·  TYPE  ·  3D  ·  CODE', CX, CY + 265, 5);
+    g.restore();
+
+    if (t > 1.70) {
+      const tp = easeInExpo(invLerp(1.70, 2.00, t));
+      g.fillStyle = C.bone; g.beginPath(); g.arc(CX, CY, tp * 1400, 0, Math.PI * 2); g.fill();
+    }
+  }
+
+  // =========================================================
+  // SCENE 2 (2.00 - 4.50s): EDITORIAL SWISS TYPOGRAPHY (9:16)
+  // =========================================================
+  function scene2Swiss(g, t, f) {
+    const tl = t - 2.0, kick = env('kick', f);
+    g.fillStyle = C.bone; g.fillRect(0, 0, W, H);
+    drawGrid(g, C.gridDark, 108, 0.72);
+
+    // Opposite-scrolling hollow marquees
+    g.save(); g.font = `700 165px ${FONT_DISP}`; g.textBaseline = 'middle';
+    g.strokeStyle = 'rgba(10,11,14,0.065)'; g.lineWidth = 2.5;
+    const marq = 'SWISS KINETIC SYSTEMS  •  GRID  •  ';
+    const mw = g.measureText(marq).width;
+    g.strokeText(marq + marq, -((tl * 260) % mw), 280);
+    g.strokeText(marq + marq, ((tl * 220) % mw) - mw, 1520);
+    g.restore();
+
+    // Inset vertical Swiss bento rules (clean clearance above HUD)
+    const lp = easeOutExpo(invLerp(0.0, 0.45, tl));
+    g.save(); g.strokeStyle = C.ink; g.lineWidth = 2.5;
+    g.beginPath(); g.moveTo(86, 175); g.lineTo(86, 175 + 1375 * lp); g.stroke();
+    g.beginPath(); g.moveTo(W - 86, 1550); g.lineTo(W - 86, 1550 - 1375 * lp); g.stroke();
+    g.beginPath(); g.moveTo(86, 390); g.lineTo(86 + 908 * lp, 390); g.stroke();
+    g.beginPath(); g.moveTo(W - 86, 1410); g.lineTo(W - 86 - 908 * lp, 1410); g.stroke();
+    g.restore();
+
+    // Editorial metadata inside safe zone
+    g.save(); g.fillStyle = C.ink; g.font = `700 20px ${FONT_MONO}`; g.textBaseline = 'middle';
+    g.textAlign = 'left'; g.fillText('02 / TYPOGRAPHY', 112, 355); g.fillText('9:16  •  SHORTS GRID', 112, 1448);
+    g.textAlign = 'right'; g.fillStyle = C.accent; g.fillText('120 BPM SYNC', W - 112, 355);
+    g.fillStyle = C.ink; g.fillText('MODERNIST', W - 112, 1448);
+    g.restore();
+
+    // Rotating starburst badge above hero block
+    g.save(); g.translate(W - 185, 505); g.rotate(tl * 1.4);
+    const bs = easeOutBack(invLerp(0.15, 0.55, tl), 1.5); g.scale(bs, bs);
+    g.fillStyle = C.accent; g.beginPath();
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2, r = i % 2 === 0 ? 48 + kick * 6 : 24;
+      i === 0 ? g.moveTo(Math.cos(a) * r, Math.sin(a) * r) : g.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    g.closePath(); g.fill(); g.restore();
+
+    const words = [
+      { w: 'FORM',   t0: 0.00, t1: 0.52, num: '01', col: C.ink,  slab: C.accent, sz: 245 },
+      { w: 'RHYTHM', t0: 0.50, t1: 1.02, num: '02', col: C.bone, slab: C.ink,    sz: 205 },
+      { w: 'TIMING', t0: 1.00, t1: 1.52, num: '03', col: C.ink,  slab: C.lime,   sz: 215 },
+      { w: 'WEIGHT', t0: 1.50, t1: 2.02, num: '04', col: C.bone, slab: C.accent, sz: 205 },
+    ];
+    for (const item of words) {
+      if (tl >= item.t0 && tl < item.t1) {
+        const dt = tl - item.t0;
+        const enter = easeOutExpo(clamp(dt / 0.22));
+        const punch = 1 + (1 - easeOutCubic(clamp(dt / 0.28))) * 0.14 + kick * 0.025;
+        g.save(); g.translate(CX, CY); g.scale(punch, punch);
+        // Numeral cleanly above slab
+        g.save(); g.globalAlpha = 0.28; g.fillStyle = C.ink; g.font = `700 110px ${FONT_MONO}`;
+        g.textAlign = 'left'; g.textBaseline = 'bottom'; g.fillText(item.num, -420, -185); g.restore();
+        const sw = 840 * enter;
+        g.fillStyle = item.slab; g.fillRect(-420, -155, sw, 310);
+        drawStaggeredWord(g, item.w, 0, 8, dt, { size: item.sz, color: item.col, spacing: 10, dur: 0.24, stagger: 0.018 });
+        g.restore();
+      }
+    }
+
+    if (tl >= 2.00) {
+      const dt = tl - 2.00, enter = easeOutExpo(clamp(dt / 0.20));
+      g.fillStyle = C.ink; g.fillRect(86, 460, 908 * enter, 880);
+      drawStaggeredWord(g, 'CRAFTED', CX, CY - 155, dt, { size: 170, color: C.bone, spacing: 14, dur: 0.18, stagger: 0.011 });
+      drawStaggeredWord(g, 'IN', CX, CY, dt - 0.02, { size: 150, color: C.lime, spacing: 24, dur: 0.18, stagger: 0.011 });
+      drawStaggeredWord(g, 'MOTION', CX, CY + 155, dt - 0.04, { size: 185, color: C.accent, spacing: 14, dur: 0.18, stagger: 0.011 });
+    }
+
+    if (tl > 2.20) {
+      const wp = easeInOutQuint(invLerp(2.20, 2.50, tl));
+      const sy = wp * (H + 500) - 250;
+      g.save(); g.fillStyle = C.bg; g.beginPath();
+      g.moveTo(0, -250); g.lineTo(W, -250); g.lineTo(W, sy + 180); g.lineTo(0, sy - 140); g.closePath(); g.fill();
+      g.strokeStyle = C.accent; g.lineWidth = 8;
+      g.beginPath(); g.moveTo(0, sy - 140); g.lineTo(W, sy + 180); g.stroke();
+      g.restore();
+    }
+  }
+
+  // =========================================================
+  // SCENE 3 (4.50 - 7.00s): MORPHING & BEZIER CRAFT (9:16)
+  // =========================================================
+  function polyRadius(theta, mode) {
+    const c = Math.cos, s = Math.sin;
+    if (mode === 0) return 1.0;
+    if (mode === 1) return Math.pow(Math.pow(Math.abs(c(theta)), 5) + Math.pow(Math.abs(s(theta)), 5), -0.2);
+    if (mode === 2) return 0.72 + 0.38 * Math.pow(Math.abs(c(3 * theta)), 1.6);
+    if (mode === 3) return 0.92 / (Math.abs(c(theta)) + Math.abs(s(theta)) + 0.001) * 0.76;
+    return 0.74 + 0.32 * c(8 * theta);
+  }
+  function traceMorph(g, cx, cy, baseR, mFloat, rot, steps = 150) {
+    const m0 = Math.floor(mFloat) % 5, m1 = (m0 + 1) % 5;
+    const frac = easeInOutCubic(mFloat - Math.floor(mFloat));
+    g.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const r = baseR * lerp(polyRadius(a, m0), polyRadius(a, m1), frac);
+      const px = cx + Math.cos(a + rot) * r, py = cy + Math.sin(a + rot) * r;
+      i === 0 ? g.moveTo(px, py) : g.lineTo(px, py);
+    }
+    g.closePath();
+  }
+
+  function scene3Morph(g, t, f) {
+    const tl = t - 4.5, kick = env('kick', f);
+    g.fillStyle = C.bg; g.fillRect(0, 0, W, H);
+    drawGrid(g, C.grid, 108, 0.55);
+
+    const mCY = 820;
+    const rg = g.createRadialGradient(CX, mCY, 50, CX, mCY, 680);
+    rg.addColorStop(0, `rgba(255,59,31,${0.20 + 0.12 * kick})`); rg.addColorStop(1, 'rgba(7,8,11,0)');
+    g.fillStyle = rg; g.fillRect(0, 0, W, H);
+
+    // Top Editorial Heading
+    const bp = easeOutExpo(invLerp(0.08, 0.52, tl));
+    g.save(); g.globalAlpha = bp; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = C.accent; g.font = `700 20px ${FONT_MONO}`;
+    trackedText(g, '03 / PROCEDURAL MORPH', CX, 245, 7);
+    g.fillStyle = C.bone; g.font = `700 84px ${FONT_DISP}`;
+    trackedText(g, 'FLUID PHYSICS', CX, 330, 8);
+    g.restore();
+
+    // Morph core & echoes
+    const mFloat = tl * 1.65, baseR = 205 + kick * 22, rot = tl * 0.95;
+    for (let k = 6; k >= 0; k--) {
+      traceMorph(g, CX, mCY, baseR * (1 + k * 0.19), Math.max(0, mFloat - k * 0.14), rot - k * 0.11);
+      g.save();
+      if (k === 0) {
+        const gr = g.createLinearGradient(CX - 220, mCY - 220, CX + 220, mCY + 220);
+        gr.addColorStop(0, C.accent); gr.addColorStop(0.55, '#FF7A2F'); gr.addColorStop(1, '#FF3B7F');
+        g.fillStyle = gr; g.shadowColor = C.accent; g.shadowBlur = 45; g.fill();
+      } else {
+        g.strokeStyle = k % 2 === 0 ? `rgba(244,241,234,${0.32 - k * 0.04})` : `rgba(255,59,31,${0.48 - k * 0.06})`;
+        g.lineWidth = k === 1 ? 3 : 1.6; g.stroke();
+      }
+      g.restore();
+    }
+    g.save(); traceMorph(g, CX, mCY, 76 + kick * 10, mFloat + 1.2, -rot * 1.8);
+    g.fillStyle = C.bg; g.fill(); g.strokeStyle = C.bone; g.lineWidth = 3; g.stroke(); g.restore();
+
+    // Orbiting satellites
+    for (let i = 0; i < 4; i++) {
+      const ang = tl * 2.2 + i * (Math.PI / 2);
+      const ox = CX + Math.cos(ang) * (350 + kick * 18);
+      const oy = mCY + Math.sin(ang) * (240 + Math.sin(tl * 4 + i) * 24);
+      g.save(); g.translate(ox, oy); g.rotate(ang + Math.PI / 2);
+      g.scale(1 + 0.25 * kick, 1 / (1 + 0.25 * kick));
+      g.fillStyle = i % 2 === 0 ? C.bone : C.lime; g.beginPath(); g.arc(0, 0, 14, 0, Math.PI * 2); g.fill(); g.restore();
+    }
+
+    // Bottom Centered Bezier Easing Card (well above safe zone!)
+    g.save(); g.globalAlpha = bp;
+    const gs = 210, cardW = 780, cardH = 300;
+    const cx0 = CX - cardW / 2, cy0 = 1265;
+    roundRect(g, cx0, cy0, cardW, cardH, 22);
+    g.fillStyle = 'rgba(14,17,24,0.86)'; g.fill();
+    g.strokeStyle = 'rgba(244,241,234,0.16)'; g.lineWidth = 1.5; g.stroke();
+
+    const gx = cx0 + 48, gy = cy0 + 45;
+    g.strokeStyle = 'rgba(244,241,234,0.22)'; g.lineWidth = 1; g.strokeRect(gx, gy, gs, gs);
+    const h1x = gx + gs * (0.16 + 0.14 * Math.sin(tl * 2.5));
+    const h1y = gy + gs * (1 - (0.98 - 0.12 * Math.cos(tl * 2.5)));
+    const h2x = gx + gs * (0.30 + 0.18 * Math.cos(tl * 2.0));
+    const h2y = gy;
+    g.strokeStyle = C.cyan; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(gx, gy + gs); g.lineTo(h1x, h1y); g.moveTo(gx + gs, gy); g.lineTo(h2x, h2y); g.stroke();
+    g.strokeStyle = C.accent; g.lineWidth = 4;
+    g.beginPath(); g.moveTo(gx, gy + gs); g.bezierCurveTo(h1x, h1y, h2x, h2y, gx + gs, gy); g.stroke();
+    const u = (tl * 0.95) % 1, iu = 1 - u;
+    const dx = iu**3*gx + 3*iu**2*u*h1x + 3*iu*u**2*h2x + u**3*(gx+gs);
+    const dy = iu**3*(gy+gs) + 3*iu**2*u*h1y + 3*iu*u**2*h2y + u**3*gy;
+    g.fillStyle = C.bone; g.beginPath(); g.arc(dx, dy, 8, 0, Math.PI * 2); g.fill();
+    g.fillStyle = C.cyan;
+    g.beginPath(); g.arc(h1x, h1y, 6, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(h2x, h2y, 6, 0, Math.PI * 2); g.fill();
+
+    // Spec readout right side of card
+    g.textAlign = 'left'; g.textBaseline = 'middle';
+    g.fillStyle = C.slate; g.font = `700 18px ${FONT_MONO}`; g.fillText('EASE / BEZIER CURVE', gx + gs + 56, cy0 + 82);
+    g.fillStyle = C.bone; g.font = `700 44px ${FONT_DISP}`; g.fillText('SPRING PHYSICS', gx + gs + 56, cy0 + 140);
+    g.fillStyle = C.cyan; g.font = `400 22px ${FONT_MONO}`; g.fillText('0.16, 1.00, 0.30, 1.00', gx + gs + 56, cy0 + 195);
+    g.fillStyle = C.slate; g.font = `400 18px ${FONT_MONO}`; g.fillText('HARMONIC INTERPOLATION', gx + gs + 56, cy0 + 238);
+    g.restore();
+
+    if (tl > 2.18) {
+      const zp = easeInExpo(invLerp(2.18, 2.50, tl));
+      g.fillStyle = `rgba(7,8,11,${zp})`; g.fillRect(0, 0, W, H);
+      g.strokeStyle = C.cyan; g.lineWidth = 4;
+      g.beginPath(); g.arc(CX, mCY, 45 + zp * 1300, 0, Math.PI * 2); g.stroke();
+    }
+  }
+
+  // =========================================================
+  // SCENE 4 (7.00 - 9.50s): REAL-TIME 3D SCULPTURE (9:16)
+  // =========================================================
+  function rot3(p, rx, ry, rz) {
+    let [x, y, z] = p;
+    let y1 = y * Math.cos(rx) - z * Math.sin(rx), z1 = y * Math.sin(rx) + z * Math.cos(rx); y = y1; z = z1;
+    let x1 = x * Math.cos(ry) + z * Math.sin(ry); z1 = -x * Math.sin(ry) + z * Math.cos(ry); x = x1; z = z1;
+    x1 = x * Math.cos(rz) - y * Math.sin(rz); y1 = x * Math.sin(rz) + y * Math.cos(rz);
+    return [x1, y1, z];
+  }
+  function proj3(p, fov = 780, dist = 6.9) {
+    const z = p[2] + dist, sc = fov / Math.max(0.5, z);
+    return [CX + p[0] * sc, CY + p[1] * sc, z, sc];
+  }
+  function norm3(v) { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0]/l, v[1]/l, v[2]/l]; }
+  function draw3DCube(facesOut, center, size, rx, ry, rz, rgb, wire, alpha = 1, fov = 780, dist = 6.9) {
+    const hs = size * 0.5;
+    const lv = [[-hs,-hs,-hs],[hs,-hs,-hs],[hs,hs,-hs],[-hs,hs,-hs],[-hs,-hs,hs],[hs,-hs,hs],[hs,hs,hs],[-hs,hs,hs]];
+    const wv = lv.map(v => { const r = rot3(v, rx, ry, rz); return [r[0]+center[0], r[1]+center[1], r[2]+center[2]]; });
+    const fIdx = [[0,1,2,3],[5,4,7,6],[4,0,3,7],[1,5,6,2],[4,5,1,0],[3,2,6,7]];
+    const light = norm3([0.55, -0.68, -0.5]);
+    for (const fi of fIdx) {
+      const a = wv[fi[0]], b = wv[fi[1]], c = wv[fi[2]], d = wv[fi[3]];
+      const u = [b[0]-a[0], b[1]-a[1], b[2]-a[2]], v = [c[0]-a[0], c[1]-a[1], c[2]-a[2]];
+      const n = norm3([u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]]);
+      const diff = Math.max(0, n[0]*light[0] + n[1]*light[1] + n[2]*light[2]);
+      const spec = Math.pow(Math.max(0, diff), 8) * 0.72;
+      const shade = 0.36 + 0.86 * diff;
+      facesOut.push({
+        z: (a[2]+b[2]+c[2]+d[2]) * 0.25,
+        pts: [proj3(a,fov,dist), proj3(b,fov,dist), proj3(c,fov,dist), proj3(d,fov,dist)],
+        fill: `rgba(${Math.min(255,Math.round(rgb[0]*shade+255*spec))},${Math.min(255,Math.round(rgb[1]*shade+255*spec))},${Math.min(255,Math.round(rgb[2]*shade+255*spec))},${alpha})`,
+        stroke: wire,
+      });
+    }
+  }
+
+  function scene4Sculpture3D(g, t, f) {
+    const tl = t - 7.0, kick = env('kick', f);
+    g.fillStyle = '#06070B'; g.fillRect(0, 0, W, H);
+    const gl = g.createRadialGradient(CX, CY, 30, CX, CY, 820);
+    gl.addColorStop(0, `rgba(59,240,255,${0.16 + 0.1 * kick})`); gl.addColorStop(0.5, 'rgba(66,85,255,0.06)'); gl.addColorStop(1, 'rgba(6,7,11,0)');
+    g.fillStyle = gl; g.fillRect(0, 0, W, H);
+
+    // Tall vertical perspective floor grid
+    g.save(); g.strokeStyle = 'rgba(59,240,255,0.18)'; g.lineWidth = 1.2;
+    const gs = (tl * 2.2) % 1;
+    for (let i = -8; i <= 8; i++) {
+      const p1 = proj3([i * 0.9, 3.3, -1.2], 740, 6.2), p2 = proj3([i * 0.9, 3.3, 12], 740, 6.2);
+      g.beginPath(); g.moveTo(p1[0], p1[1]); g.lineTo(p2[0], p2[1]); g.stroke();
+    }
+    for (let k = 0; k < 12; k++) {
+      const p1 = proj3([-8, 3.3, k - gs], 740, 6.2), p2 = proj3([8, 3.3, k - gs], 740, 6.2);
+      g.beginPath(); g.moveTo(p1[0], p1[1]); g.lineTo(p2[0], p2[1]); g.stroke();
+    }
+    g.restore();
+
+    const morphP = easeInOutQuint(invLerp(1.05, 1.65, tl));
+    const faces = [];
+    const camRx = 0.42 + Math.sin(tl * 1.1) * 0.16, camRy = tl * 1.05;
+    for (let ix = -1; ix <= 1; ix++) for (let iy = -1; iy <= 1; iy++) for (let iz = -1; iz <= 1; iz++) {
+      const idx = (ix + 1) * 9 + (iy + 1) * 3 + (iz + 1);
+      const ang = (idx / 27) * Math.PI * 4 + tl * 2.4;
+      const posA = [Math.cos(ang) * 1.55, (idx - 13) * 0.185, Math.sin(ang) * 1.55];
+      const ex = 0.92 + 0.28 * kick + 0.22 * Math.sin(tl * 3.8 + idx * 0.5);
+      const posB = [ix * ex, iy * ex, iz * ex];
+      const wp = rot3([lerp(posA[0], posB[0], morphP), lerp(posA[1], posB[1], morphP), lerp(posA[2], posB[2], morphP)], camRx, camRy, tl * 0.25);
+      const isHero = (idx === 13 || idx === 4 || idx === 22), isAcc = (idx % 5 === 0);
+      const col = isHero ? [255, 72, 38] : (isAcc ? [68, 245, 255] : [64, 78, 114]);
+      const wire = isHero ? 'rgba(244,241,234,0.85)' : 'rgba(59,240,255,0.48)';
+      draw3DCube(faces, wp, lerp(0.40, 0.56, morphP) * (isHero ? 1.18 : 1), camRx + tl * (isAcc ? 1.6 : 0.4), camRy + idx * 0.2, 0, col, wire, 0.96, 780, 6.9);
+    }
+    faces.sort((a, b) => b.z - a.z);
+    for (const fc of faces) {
+      g.beginPath(); g.moveTo(fc.pts[0][0], fc.pts[0][1]);
+      for (let k = 1; k < 4; k++) g.lineTo(fc.pts[k][0], fc.pts[k][1]);
+      g.closePath(); g.fillStyle = fc.fill; g.fill(); g.strokeStyle = fc.stroke; g.lineWidth = 1.25; g.stroke();
+    }
+
+    // Tilted orbital ellipse
+    g.save(); g.translate(CX, CY); g.rotate(-0.35);
+    g.strokeStyle = 'rgba(244,241,234,0.24)'; g.lineWidth = 1.6;
+    g.beginPath(); g.ellipse(0, 0, 420 + kick * 18, 130, 0, 0, Math.PI * 2); g.stroke(); g.restore();
+
+    const tp = easeOutExpo(invLerp(0.10, 0.52, tl));
+    g.save(); g.globalAlpha = tp; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = C.cyan; g.font = `700 20px ${FONT_MONO}`; trackedText(g, '04 / 3D PROCEDURAL SPACE', CX, 240, 7);
+    g.fillStyle = C.bone; g.font = `700 108px ${FONT_DISP}`; trackedText(g, 'DIMENSION', CX, 330, 10);
+    g.fillStyle = C.slate; g.font = `400 18px ${FONT_MONO}`;
+    trackedText(g, `VERTS: 216  ·  FACES: ${faces.length}  ·  REAL-TIME`, CX, 1525, 4);
+    g.restore();
+
+    if (tl > 2.34) {
+      const gp = invLerp(2.34, 2.50, tl);
+      for (let i = 0; i < 14; i++) {
+        g.save(); g.globalAlpha = gp * 0.65;
+        g.fillStyle = i % 3 === 0 ? C.cyan : (i % 3 === 1 ? C.accent : C.bone);
+        g.fillRect(0, hash1(i * 11 + f) * H, W, 16 + hash1(i * 23 + f) * 68); g.restore();
+      }
+    }
+  }
+
+  // =========================================================
+  // SCENE 5 (9.50 - 12.00s): MOBILE APP UI & MICRO-MOTION
+  // =========================================================
+  function scene5UI(g, t, f) {
+    const tl = t - 9.5, kick = env('kick', f), lead = env('lead', f);
+    const bg = g.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#090C14'); bg.addColorStop(0.55, '#07080B'); bg.addColorStop(1, '#0D101B');
+    g.fillStyle = bg; g.fillRect(0, 0, W, H);
+    drawGrid(g, 'rgba(244,241,234,0.055)', 72, 1);
+
+    const o1 = g.createRadialGradient(260, 480, 20, 260, 480, 460);
+    o1.addColorStop(0, 'rgba(59,240,255,0.22)'); o1.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = o1; g.fillRect(0, 0, W, H);
+    const o2 = g.createRadialGradient(820, 1280, 20, 820, 1280, 480);
+    o2.addColorStop(0, 'rgba(255,59,31,0.22)'); o2.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = o2; g.fillRect(0, 0, W, H);
+
+    const exitP = easeInCubic(invLerp(2.15, 2.50, tl));
+    g.save(); g.translate(CX, CY);
+    const ds = (1 - exitP * 0.4) * (0.96 + easeOutExpo(invLerp(0, 0.35, tl)) * 0.04);
+    g.scale(ds, ds); g.globalAlpha = 1 - exitP * 0.9; g.translate(-CX, -CY);
+
+    g.fillStyle = C.accent; g.font = `700 20px ${FONT_MONO}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    trackedText(g, '05 / UI & MICRO-MOTION', CX, 232, 7);
+
+    // Card 1: Analytics Sparkline (top)
+    const c1p = easeOutBack(invLerp(0.0, 0.45, tl), 1.35);
+    const c1x = 90, c1y = 290 + (1 - c1p) * 90, c1w = 900, c1h = 460;
+    g.save(); g.shadowColor = 'rgba(0,0,0,0.65)'; g.shadowBlur = 50; g.shadowOffsetY = 24;
+    roundRect(g, c1x, c1y, c1w, c1h, 28); g.fillStyle = 'rgba(17,21,31,0.9)'; g.fill();
+    g.shadowBlur = 0; g.shadowOffsetY = 0; g.strokeStyle = 'rgba(244,241,234,0.16)'; g.lineWidth = 1.5; g.stroke();
+    g.textAlign = 'left'; g.fillStyle = C.slate; g.font = `700 18px ${FONT_MONO}`;
+    g.fillText('LIVE ENGAGEMENT  •  Q4', c1x + 42, c1y + 52);
+    const countVal = Math.floor(easeOutExpo(invLerp(0.08, 1.35, tl)) * 1248900);
+    g.fillStyle = C.bone; g.font = `700 84px ${FONT_DISP}`;
+    g.fillText(countVal.toLocaleString('en-US'), c1x + 40, c1y + 132);
+    roundRect(g, c1x + c1w - 204, c1y + 98, 160, 48, 24);
+    g.fillStyle = 'rgba(214,255,63,0.16)'; g.fill(); g.strokeStyle = C.lime; g.lineWidth = 1.5; g.stroke();
+    g.fillStyle = C.lime; g.font = `700 22px ${FONT_MONO}`; g.textAlign = 'center';
+    g.fillText('+348.2%', c1x + c1w - 124, c1y + 123);
+
+    const chX = c1x + 42, chY = c1y + 205, chW = c1w - 84, chH = 205;
+    g.strokeStyle = 'rgba(244,241,234,0.08)'; g.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) { const yy = chY + (chH / 4) * i; g.beginPath(); g.moveTo(chX, yy); g.lineTo(chX + chW, yy); g.stroke(); }
+    const vals = [0.18, 0.24, 0.21, 0.42, 0.36, 0.58, 0.50, 0.74, 0.66, 0.88, 0.82, 0.96];
+    const dp = easeOutCubic(invLerp(0.15, 1.25, tl));
+    const pts = vals.map((v, i) => [chX + (i / (vals.length - 1)) * chW, chY + chH - v * chH * (0.94 + 0.06 * kick)]);
+    g.save(); g.beginPath(); g.rect(chX - 8, chY - 24, (chW + 16) * dp, chH + 48); g.clip();
+    g.beginPath(); g.moveTo(pts[0][0], chY + chH); g.lineTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) { const mx = (pts[i-1][0] + pts[i][0]) * 0.5; g.bezierCurveTo(mx, pts[i-1][1], mx, pts[i][1], pts[i][0], pts[i][1]); }
+    g.lineTo(pts[pts.length-1][0], chY + chH); g.closePath();
+    const cg = g.createLinearGradient(0, chY, 0, chY + chH);
+    cg.addColorStop(0, 'rgba(59,240,255,0.34)'); cg.addColorStop(1, 'rgba(59,240,255,0)');
+    g.fillStyle = cg; g.fill();
+    g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) { const mx = (pts[i-1][0] + pts[i][0]) * 0.5; g.bezierCurveTo(mx, pts[i-1][1], mx, pts[i][1], pts[i][0], pts[i][1]); }
+    g.strokeStyle = C.cyan; g.lineWidth = 4.5; g.shadowColor = C.cyan; g.shadowBlur = 16; g.stroke(); g.restore();
+    const hp = pts[Math.min(pts.length - 1, Math.floor(dp * (pts.length - 1)))];
+    g.fillStyle = C.bone; g.beginPath(); g.arc(hp[0], hp[1], 9 + kick * 3, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = C.cyan; g.lineWidth = 3; g.stroke(); g.restore();
+
+    // Card 2: Rings + Audio Equalizer side-by-side (middle)
+    const c2p = easeOutBack(invLerp(0.10, 0.56, tl), 1.35);
+    const c2x = 90, c2y = 790 + (1 - c2p) * 100, c2w = 900, c2h = 330;
+    g.save(); roundRect(g, c2x, c2y, c2w, c2h, 28);
+    g.fillStyle = 'rgba(17,21,31,0.9)'; g.fill();
+    g.strokeStyle = 'rgba(244,241,234,0.16)'; g.lineWidth = 1.5; g.stroke();
+    const rcx = c2x + 185, rcy = c2y + c2h / 2;
+    [{ r: 112, pct: 0.96, col: C.accent }, { r: 86, pct: 0.84, col: C.cyan }, { r: 60, pct: 0.92, col: C.lime }].forEach((rg, i) => {
+      const rp = easeOutExpo(invLerp(0.18 + i * 0.1, 1.15 + i * 0.1, tl));
+      g.strokeStyle = 'rgba(244,241,234,0.10)'; g.lineWidth = 13;
+      g.beginPath(); g.arc(rcx, rcy, rg.r, 0, Math.PI * 2); g.stroke();
+      g.strokeStyle = rg.col; g.lineCap = 'round';
+      g.beginPath(); g.arc(rcx, rcy, rg.r, -Math.PI/2, -Math.PI/2 + Math.PI * 2 * rg.pct * rp); g.stroke();
+    });
+    g.fillStyle = C.bone; g.font = `700 28px ${FONT_DISP}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('60 FPS', rcx, rcy);
+
+    g.textAlign = 'left'; g.fillStyle = C.slate; g.font = `700 16px ${FONT_MONO}`;
+    g.fillText('AUDIO REACTIVE SPECTRUM', c2x + 355, c2y + 72);
+    const bars = 20, eqX = c2x + 355, eqW = 500, eqB = c2y + 266;
+    for (let i = 0; i < bars; i++) {
+      const bw = eqW / bars - 5, dc = Math.abs(i - bars / 2) / (bars / 2);
+      const val = clamp((0.18 + 0.72 * (1 - dc) * kick + 0.45 * lead * hash1(i * 7 + Math.floor(f / 2))) * (0.65 + 0.35 * Math.sin(tl * 8 + i * 0.65)), 0.08, 1);
+      const bh = val * 150;
+      g.fillStyle = i % 3 === 0 ? C.accent : (i % 3 === 1 ? C.cyan : C.bone);
+      roundRect(g, eqX + i * (bw + 5), eqB - bh, bw, bh, 4); g.fill();
+    }
+    g.restore();
+
+    // Card 3: Vertical Pill Toggle Stack synced to exact audio clicks (10.35, 10.85, 11.35)
+    const pills = [
+      { label: 'KINETIC ENGINE', clickT: 0.85, y: 1170 },
+      { label: 'AUDIO SYNC',     clickT: 1.35, y: 1278 },
+      { label: 'RENDER 60 FPS',  clickT: 1.85, y: 1386 },
+    ];
+    pills.forEach(p => {
+      const on = tl >= p.clickT, flash = on ? Math.exp(-(tl - p.clickT) * 7) : 0;
+      roundRect(g, 190, p.y, 700, 82, 41);
+      g.fillStyle = on ? (flash > 0.3 ? C.bone : C.accent) : 'rgba(17,21,31,0.92)'; g.fill();
+      g.strokeStyle = on ? 'rgba(255,59,31,0.6)' : 'rgba(244,241,234,0.16)'; g.lineWidth = 1.5; g.stroke();
+      g.fillStyle = on ? (flash > 0.3 ? C.ink : C.bone) : C.slate;
+      g.font = `700 24px ${FONT_MONO}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(on ? `●  ${p.label}` : `○  ${p.label}`, CX, p.y + 42);
+      if (tl >= p.clickT && tl < p.clickT + 0.65) {
+        const dt = tl - p.clickT;
+        g.save(); g.strokeStyle = C.lime; g.globalAlpha = 1 - dt / 0.65; g.lineWidth = 3;
+        g.beginPath(); g.arc(CX, p.y + 41, 24 + easeOutExpo(dt / 0.65) * 110, 0, Math.PI * 2); g.stroke();
+        for (let k = 0; k < 10; k++) {
+          const cf = CONFETTI[k];
+          g.save(); g.translate(CX + Math.cos(cf.ang) * cf.spd * dt * 0.45, p.y + 41 + Math.sin(cf.ang) * cf.spd * dt * 0.45);
+          g.rotate(cf.spin * dt); g.fillStyle = cf.col; g.fillRect(-cf.len/2, -cf.w/2, cf.len, cf.w); g.restore();
+        }
+        g.restore();
+      }
+    });
+
+    // Cursor moving down through the pills
+    let curY = pills[0].y + 41, curX = CX + 135;
+    if (tl < 0.85) { const q = easeInOutCubic(invLerp(0.15, 0.85, tl)); curX = lerp(CX + 290, CX + 135, q); curY = lerp(1550, pills[0].y + 41, q); }
+    else if (tl < 1.35) { curY = lerp(pills[0].y + 41, pills[1].y + 41, easeInOutCubic(invLerp(0.92, 1.35, tl))); }
+    else { curY = lerp(pills[1].y + 41, pills[2].y + 41, easeInOutCubic(invLerp(1.42, 1.85, tl))); }
+    const cs = Math.max(tl >= 0.85 ? Math.exp(-(tl - 0.85) * 18) : 0, tl >= 1.35 ? Math.exp(-(tl - 1.35) * 18) : 0, tl >= 1.85 ? Math.exp(-(tl - 1.85) * 18) : 0);
+    g.save(); g.translate(curX, curY); g.scale(1 - cs * 0.25, 1 - cs * 0.25);
+    g.fillStyle = C.bone; g.strokeStyle = C.ink; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(0,0); g.lineTo(0,34); g.lineTo(10,26); g.lineTo(19,41); g.lineTo(25,37); g.lineTo(16,22); g.lineTo(29,21); g.closePath();
+    g.fill(); g.stroke(); g.restore();
+
+    g.restore();
+  }
+
+  // =========================================================
+  // SCENE 6 (12.00 - 14.50s): LIQUID SILK FLOW (9:16)
+  // =========================================================
+  function scene6Liquid(g, t, f) {
+    const tl = t - 12.0, kick = env('kick', f), tension = invLerp(0.8, 2.45, tl);
+    g.fillStyle = '#06060B'; g.fillRect(0, 0, W, H);
+
+    // Lush vertical flowing aurora ribbons (sine across Y)
+    g.save(); g.globalCompositeOperation = 'screen';
+    const colors = [
+      { col: C.accent, amp: 260, freq: 1.8, spd: 2.9, xOff: -45, lw: 120, alpha: 0.36 },
+      { col: C.indigo, amp: 310, freq: 1.4, spd: -2.2, xOff: 65,  lw: 170, alpha: 0.38 },
+      { col: C.cyan,   amp: 215, freq: 2.4, spd: 3.6, xOff: 10,  lw: 82,  alpha: 0.34 },
+      { col: C.bone,   amp: 160, freq: 3.1, spd: -4.1, xOff: -12, lw: 16, alpha: 0.45 },
+    ];
+    for (const c of colors) {
+      g.beginPath();
+      for (let y = -40; y <= H + 40; y += 26) {
+        const u = y / H;
+        const x = CX + c.xOff
+          + Math.sin(u * Math.PI * 2 * c.freq + tl * c.spd) * c.amp * (0.85 + 0.35 * kick + 0.25 * tension)
+          + Math.sin(u * Math.PI * 4 * (c.freq * 0.7) - tl * c.spd * 1.4) * (60 + 50 * tension);
+        y === -40 ? g.moveTo(x, y) : g.lineTo(x, y);
+      }
+      g.strokeStyle = c.col; g.globalAlpha = c.alpha + tension * 0.14;
+      g.lineWidth = c.lw * (1 + kick * 0.22); g.lineCap = 'round'; g.stroke();
+    }
+    g.restore();
+
+    // Tall contour ripples
+    g.save(); g.translate(CX, CY);
+    for (let i = 0; i < 14; i++) {
+      const prog = ((i / 14) + tl * (0.55 + tension * 0.65)) % 1;
+      const rad = 55 + prog * 980;
+      g.beginPath();
+      for (let a = 0; a <= Math.PI * 2 + 0.05; a += 0.08) {
+        const w = 1 + 0.14 * Math.sin(a * 5 + tl * 3.5 + i) + 0.08 * Math.cos(a * 3 - tl * 4.2);
+        const px = Math.cos(a) * rad * w * 0.64, py = Math.sin(a) * rad * w;
+        a === 0 ? g.moveTo(px, py) : g.lineTo(px, py);
+      }
+      g.closePath();
+      g.strokeStyle = i % 3 === 0 ? C.accent : (i % 3 === 1 ? C.cyan : C.bone);
+      g.globalAlpha = (1 - prog) * (0.48 + 0.22 * kick); g.lineWidth = 1.6 + (1 - prog) * 1.8; g.stroke();
+    }
+    g.restore();
+
+    const suck = easeInExpo(invLerp(2.15, 2.50, tl));
+    const ws = (1 + kick * 0.04) * (1 - suck * 0.55);
+    g.save(); g.translate(CX, CY); g.scale(ws, ws);
+    g.font = `italic 700 320px ${FONT_SERIF}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.globalAlpha = 0.45; g.fillStyle = C.cyan; g.fillText('Flow', -12 - tension * 12, 0);
+    g.fillStyle = C.accent; g.fillText('Flow', 12 + tension * 12, 0);
+    g.globalAlpha = 0.96; g.fillStyle = C.bone; g.fillText('Flow', 0, 0);
+    g.restore();
+
+    g.save();
+    const kt = tension > 0.65 ? 'IMPACT IMMINENT /// DROP' : '06 / GENERATIVE HARMONICS';
+    roundRect(g, CX - 265, 222, 530, 48, 24);
+    g.fillStyle = 'rgba(6,6,11,0.78)'; g.fill();
+    g.strokeStyle = 'rgba(244,241,234,0.18)'; g.lineWidth = 1.5; g.stroke();
+    g.fillStyle = C.bone; g.font = `700 18px ${FONT_MONO}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    trackedText(g, kt, CX, 247, 5);
+    g.restore();
+
+    if (tl > 2.26) {
+      g.fillStyle = C.lime; g.beginPath();
+      g.arc(CX, CY, lerp(20, 1450, easeInExpo(invLerp(2.26, 2.50, tl))), 0, Math.PI * 2); g.fill();
+    }
+  }
+
+  // =========================================================
+  // SCENE 7 (14.50 - 17.00s): HYPER-CUT DROP (9:16)
+  // =========================================================
+  function scene7Drop(g, t, f) {
+    const tl = t - 14.5, cutIdx = Math.floor(tl / 0.25), ct = (tl % 0.25) / 0.25;
+    const drop = env('drop', f), punch = 1 + (1 - easeOutExpo(ct)) * 0.16;
+    g.textBaseline = 'middle';
+
+    if (cutIdx === 0) {
+      g.fillStyle = C.lime; g.fillRect(0, 0, W, H);
+      g.fillStyle = C.ink;
+      for (let i = -2; i < 12; i++) {
+        g.save(); g.translate(i * 170 + ct * 90, 0); g.rotate(0.45); g.fillRect(0, -140, 44, 340); g.restore();
+        g.save(); g.translate(i * 170 - ct * 90, H); g.rotate(0.45); g.fillRect(0, -200, 44, 340); g.restore();
+      }
+      g.save(); g.translate(CX, CY); g.scale(punch, punch);
+      g.fillStyle = C.ink; g.font = `700 245px ${FONT_DISP}`; trackedText(g, 'DESIGN', 0, 10, 12); g.restore();
+    } else if (cutIdx === 1) {
+      g.fillStyle = C.accent; g.fillRect(0, 0, W, H);
+      g.save(); g.translate(CX, CY); g.rotate(ct * 0.8); g.fillStyle = 'rgba(244,241,234,0.16)';
+      for (let i = 0; i < 18; i++) { g.rotate(Math.PI / 9); g.beginPath(); g.moveTo(0,0); g.lineTo(-42,-1600); g.lineTo(42,-1600); g.closePath(); g.fill(); }
+      g.restore();
+      g.save(); g.translate(CX, CY); g.scale(punch, punch);
+      g.fillStyle = C.bone; g.font = `700 212px ${FONT_DISP}`; trackedText(g, 'ANIMATE', 0, 10, 10); g.restore();
+    } else if (cutIdx === 2) {
+      g.fillStyle = C.bone; g.fillRect(0, 0, W, H);
+      g.fillStyle = 'rgba(10,11,14,0.10)'; g.font = `700 28px ${FONT_MONO}`; g.textAlign = 'left';
+      for (let r = 0; r < 42; r++) g.fillText(`const k = spring(t); render(${f + r}); easeOutExpo(p);`, -40 + (r % 2) * -120, r * 46);
+      g.save(); g.translate(CX, CY); g.scale(punch, punch);
+      g.fillStyle = C.ink; g.font = `700 280px ${FONT_DISP}`; trackedText(g, 'CODE', 0, 10, 22); g.restore();
+    } else if (cutIdx === 3) {
+      g.fillStyle = C.bg; g.fillRect(0, 0, W, H); drawGrid(g, 'rgba(59,240,255,0.2)', 80, 1);
+      const faces = []; draw3DCube(faces, [0, 0, 0], 3.0, tl * 6, tl * 8, tl * 4, [15, 25, 45], C.cyan, 0.38, 760, 6.6);
+      for (const fc of faces) {
+        g.beginPath(); g.moveTo(fc.pts[0][0], fc.pts[0][1]); for (let k=1;k<4;k++) g.lineTo(fc.pts[k][0], fc.pts[k][1]);
+        g.closePath(); g.fillStyle = fc.fill; g.fill(); g.strokeStyle = C.cyan; g.lineWidth = 3; g.stroke();
+      }
+      g.save(); g.translate(CX, CY); g.scale(punch, punch);
+      g.fillStyle = C.bone; g.font = `700 230px ${FONT_DISP}`; trackedText(g, 'RENDER', 0, 10, 14); g.restore();
+    } else if (cutIdx === 4) {
+      // Triple full-bleed vertical stack: MAKE / MOVE / FEEL
+      [{ txt: 'MAKE', bg: C.ink, fg: C.lime, y: 0 }, { txt: 'MOVE', bg: C.accent, fg: C.bone, y: 640 }, { txt: 'FEEL', bg: C.bone, fg: C.ink, y: 1280 }].forEach((b, i) => {
+        g.fillStyle = b.bg; g.fillRect(0, b.y, W, 640);
+        g.fillStyle = b.fg; g.font = `700 250px ${FONT_DISP}`;
+        trackedText(g, b.txt, CX + (i % 2 === 0 ? 1 : -1) * (ct - 0.5) * 180, b.y + 325, 22);
+      });
+    } else if (cutIdx === 5) {
+      g.fillStyle = C.lime; g.fillRect(0, 0, W, H);
+      g.save(); g.translate(CX, CY); g.strokeStyle = C.ink;
+      for (let i = 1; i <= 5; i++) { g.lineWidth = i === 1 ? 16 : 6; g.beginPath(); g.arc(0, 0, i * 165 + ct * 70, 0, Math.PI * 2); g.stroke(); }
+      g.scale(punch, punch); g.fillStyle = C.ink; g.font = `700 255px ${FONT_DISP}`; trackedText(g, '60 FPS', 0, 10, 14); g.restore();
+    } else {
+      // 2x2 Vertical Quad-Screen (540 x 960 panels!)
+      g.fillStyle = C.bg; g.fillRect(0, 0, W, H);
+      const qz = 1 + drop * 0.04;
+      g.save(); g.translate(W/2, H/2); g.scale(qz, qz); g.translate(-W/2, -H/2);
+      const drawQ = (qx, qy, label, bgCol, fn) => {
+        g.save(); g.beginPath(); g.rect(qx, qy, 540, 960); g.clip();
+        g.fillStyle = bgCol; g.fillRect(qx, qy, 540, 960); fn(qx + 270, qy + 480);
+        roundRect(g, qx + 26, qy + 130, 196, 40, 20); g.fillStyle = 'rgba(7,8,11,0.8)'; g.fill();
+        g.fillStyle = C.bone; g.font = `700 17px ${FONT_MONO}`; g.textAlign = 'left'; g.fillText(label, qx + 44, qy + 151);
+        g.restore();
+      };
+      drawQ(0, 0, '01 / TYPE', C.bone, (cx, cy) => {
+        g.fillStyle = C.accent; g.fillRect(cx - 210, cy - 82, 420, 164);
+        g.fillStyle = C.ink; g.font = `700 130px ${FONT_DISP}`; trackedText(g, 'TYPE', cx, cy + 8, 12);
+      });
+      drawQ(540, 0, '02 / 3D', '#0A0D16', (cx, cy) => {
+        g.save(); g.translate(cx - CX, cy - CY); const fs = [];
+        draw3DCube(fs, [0,0,0], 2.0, tl * 3.8, tl * 5.2, 0, [68,245,255], 'rgba(244,241,234,0.85)', 0.9, 760, 6.6);
+        fs.sort((a,b) => b.z - a.z);
+        for (const fc of fs) {
+          g.beginPath(); g.moveTo(fc.pts[0][0], fc.pts[0][1]); for (let k=1;k<4;k++) g.lineTo(fc.pts[k][0], fc.pts[k][1]);
+          g.closePath(); g.fillStyle = fc.fill; g.fill(); g.strokeStyle = fc.stroke; g.lineWidth = 2; g.stroke();
+        }
+        g.restore();
+      });
+      drawQ(0, 960, '03 / MORPH', '#110B0A', (cx, cy) => {
+        for (let k = 3; k >= 0; k--) {
+          traceMorph(g, cx, cy, 98 + k * 34 + drop * 16, tl * 2.4 - k * 0.2, tl * 2);
+          if (k === 0) { g.fillStyle = C.accent; g.fill(); }
+          else { g.strokeStyle = 'rgba(244,241,234,0.42)'; g.lineWidth = 2.5; g.stroke(); }
+        }
+      });
+      drawQ(540, 960, '04 / AUDIO', '#0B1110', (cx, cy) => {
+        for (let i = 0; i < 12; i++) {
+          const h = 48 + Math.abs(Math.sin(tl * 16 + i * 0.7)) * 280 * (0.65 + 0.5 * drop);
+          g.fillStyle = i % 2 === 0 ? C.lime : C.cyan; g.fillRect(cx - 188 + i * 32, cy - h / 2, 22, h);
+        }
+      });
+      g.strokeStyle = C.bg; g.lineWidth = 10; g.beginPath(); g.moveTo(540, 0); g.lineTo(540, H); g.moveTo(0, 960); g.lineTo(W, 960); g.stroke();
+      g.strokeStyle = C.accent; g.lineWidth = 3; g.beginPath(); g.moveTo(540, 0); g.lineTo(540, H); g.moveTo(0, 960); g.lineTo(W, 960); g.stroke();
+      g.restore();
+    }
+
+    if (tl > 2.36) { g.fillStyle = `rgba(244,241,234,${easeInExpo(invLerp(2.36, 2.50, tl))})`; g.fillRect(0, 0, W, H); }
+  }
+
+  // =========================================================
+  // SCENE 8 (17.00 - 20.00s): SIGNATURE RESOLVE (9:16)
+  // =========================================================
+  function scene8Resolve(g, t, f) {
+    const tl = t - 17.0;
+    g.fillStyle = C.bg; g.fillRect(0, 0, W, H);
+
+    const glow = g.createRadialGradient(CX, CY - 55, 20, CX, CY - 55, 680);
+    glow.addColorStop(0, `rgba(255,59,31,${0.16 * (0.7 + 0.3 * Math.sin(tl * 2.2))})`);
+    glow.addColorStop(0.55, 'rgba(244,241,234,0.02)'); glow.addColorStop(1, 'rgba(7,8,11,0)');
+    g.fillStyle = glow; g.fillRect(0, 0, W, H);
+
+    for (const d of DUST) {
+      const y = (d.y - tl * d.spd * 0.65 + H * 4) % H;
+      g.fillStyle = `rgba(244,241,234,${d.a * (0.55 + 0.45 * Math.sin(tl * 2.4 + d.ph))})`;
+      g.beginPath(); g.arc(d.x, y, d.r, 0, Math.PI * 2); g.fill();
+    }
+
+    const eP = easeOutExpo(invLerp(0.05, 0.95, tl)), emY = CY - 140;
+    g.save(); g.translate(CX, emY); g.scale(0.88 + 0.12 * eP, 0.88 + 0.12 * eP);
+    g.strokeStyle = 'rgba(244,241,234,0.28)'; g.lineWidth = 2;
+    g.beginPath(); g.arc(0, 0, 96, -Math.PI/2, -Math.PI/2 + Math.PI * 2 * eP); g.stroke();
+    g.save(); g.rotate(tl * 0.42); g.strokeStyle = C.accent; g.lineWidth = 5.5; g.lineCap = 'round';
+    g.shadowColor = C.accent; g.shadowBlur = 24;
+    const da = Math.PI * 1.28 * eP;
+    g.beginPath(); g.arc(0, 0, 76, 0, da); g.stroke();
+    g.fillStyle = C.bone; g.beginPath(); g.arc(Math.cos(da) * 76, Math.sin(da) * 76, 6.5, 0, Math.PI * 2); g.fill();
+    g.restore();
+    g.globalAlpha = easeOutExpo(invLerp(0.2, 0.85, tl));
+    g.strokeStyle = C.bone; g.lineWidth = 7.5; g.lineJoin = 'round';
+    g.beginPath(); g.moveTo(-28, 30); g.lineTo(0, -34); g.lineTo(28, 30); g.stroke();
+    g.fillStyle = C.accent; g.beginPath(); g.arc(0, 12, 8, 0, Math.PI * 2); g.fill();
+    g.restore();
+
+    const nameP = easeOutExpo(invLerp(0.24, 1.15, tl));
+    const tracking = 8 + easeOutCubic(invLerp(0.25, 2.8, tl)) * 11;
+    g.save(); g.beginPath(); g.rect(0, CY - 5, W, 118); g.clip();
+    g.globalAlpha = nameP; g.fillStyle = C.bone; g.font = `700 84px ${FONT_DISP}`; g.textBaseline = 'middle';
+    trackedText(g, 'ANTIGRAVITY', CX, CY + 54 + (1 - nameP) * 90, tracking);
+    g.restore();
+
+    const rw = easeOutExpo(invLerp(0.45, 1.15, tl)) * 420;
+    g.fillStyle = C.accent; g.fillRect(CX - rw / 2, CY + 122, rw, 3);
+
+    const subP = easeOutExpo(invLerp(0.58, 1.35, tl));
+    g.save(); g.globalAlpha = subP * 0.9; g.fillStyle = C.bone; g.font = `400 22px ${FONT_MONO}`; g.textBaseline = 'middle';
+    trackedText(g, 'MOTION  ·  CODE  ·  DIRECTION', CX, CY + 174 + (1 - subP) * 18, 6);
+    g.restore();
+
+    const ftP = easeOutExpo(invLerp(0.82, 1.55, tl));
+    g.save(); g.globalAlpha = ftP * 0.5; g.fillStyle = C.slate; g.font = `400 17px ${FONT_MONO}`; g.textBaseline = 'middle';
+    trackedText(g, '9:16 SHORTS  •  1080×1920  •  60 FPS', CX, 1590, 4);
+    g.restore();
+
+    if (tl < 0.28) { g.fillStyle = `rgba(244,241,234,${Math.pow(1 - tl / 0.28, 2.2)})`; g.fillRect(0, 0, W, H); }
+    if (tl > 2.45) { g.fillStyle = `rgba(7,8,11,${easeInCubic(invLerp(2.45, 3.0, tl))})`; g.fillRect(0, 0, W, H); }
+  }
+
+  // =========================================================
+  // MOBILE SAFE-ZONE VIEWFINDER HUD
+  // =========================================================
+  function getSceneLabel(t) {
+    if (t < 2.0)  return ['01 / IGNITION', false];
+    if (t < 4.5)  return ['02 / SWISS TYPE', true];
+    if (t < 7.0)  return ['03 / MORPH PHYSICS', false];
+    if (t < 9.5)  return ['04 / 3D SCULPTURE', false];
+    if (t < 12.0) return ['05 / UI MICRO-MOTION', false];
+    if (t < 14.5) return ['06 / LIQUID FLOW', false];
+    if (t < 17.0) { const c = Math.floor((t - 14.5) / 0.25); return ['07 / HYPER-CUT DROP', c === 0 || c === 2 || c === 5]; }
+    return ['08 / RESOLVE', false];
+  }
+
+  function drawViewfinderHUD(g, t, f) {
+    // Pure poster-clean during Hyper-Cut Drop, Quad-Screen, and End Card (14.5 - 20.0s)
+    const hudA = t >= 14.48 ? 0 : (t < 0.2 ? t / 0.2 : 1);
+    if (hudA <= 0.01) return;
+    const [label, isLight] = getSceneLabel(t);
+    const col = isLight ? 'rgba(10,11,14,0.72)' : 'rgba(244,241,234,0.68)';
+    const brk = isLight ? 'rgba(10,11,14,0.34)' : 'rgba(244,241,234,0.30)';
+    const topY = 128, botY = 1620;
+    g.save(); g.globalAlpha = hudA;
+    g.strokeStyle = brk; g.lineWidth = 2; const m = 52, l = 22;
+    g.beginPath();
+    g.moveTo(m, topY - 26 + l); g.lineTo(m, topY - 26); g.lineTo(m + l, topY - 26);
+    g.moveTo(W - m - l, topY - 26); g.lineTo(W - m, topY - 26); g.lineTo(W - m, topY - 26 + l);
+    g.moveTo(m, botY + 34 - l); g.lineTo(m, botY + 34); g.lineTo(m + l, botY + 34);
+    g.moveTo(W - m - l, botY + 34); g.lineTo(W - m, botY + 34); g.lineTo(W - m, botY + 34 - l);
+    g.stroke();
+
+    const blink = Math.sin(t * Math.PI * 4) > 0;
+    g.fillStyle = blink ? C.accent : (isLight ? 'rgba(10,11,14,0.22)' : 'rgba(244,241,234,0.22)');
+    g.beginPath(); g.arc(82, topY + 2, 5, 0, Math.PI * 2); g.fill();
+    g.fillStyle = col; g.font = `700 16px ${FONT_MONO}`; g.textBaseline = 'middle';
+    g.textAlign = 'left'; g.fillText('AG  //  REEL 2026', 98, topY + 3);
+    const sec = Math.floor(f / FPS), fr = f % FPS;
+    g.textAlign = 'right'; g.fillText(`00:00:${String(sec).padStart(2,'0')}:${String(fr).padStart(2,'0')}`, W - 78, topY + 3);
+    g.textAlign = 'left'; g.fillText(label, 78, botY);
+    const pw = 220, px = W - 78 - pw;
+    g.fillStyle = isLight ? 'rgba(10,11,14,0.16)' : 'rgba(244,241,234,0.18)'; g.fillRect(px, botY - 1, pw, 3);
+    g.fillStyle = C.accent; g.fillRect(px, botY - 1, pw * (t / DURATION), 3);
+    g.restore();
+  }
+
+  function renderFrame(frameIdx) {
+    const f = Math.max(0, Math.min(TOTAL_FRAMES - 1, frameIdx | 0));
+    const t = f / FPS;
+    const kick = env('kick', f), snare = env('snare', f), drop = env('drop', f);
+
+    const isTrans =
+      Math.abs(t - 0.50) < 0.08 || Math.abs(t - 1.00) < 0.08 || Math.abs(t - 1.50) < 0.08 ||
+      Math.abs(t - 2.00) < 0.12 || Math.abs(t - 4.50) < 0.10 || Math.abs(t - 7.00) < 0.10 ||
+      Math.abs(t - 9.50) < 0.16 || Math.abs(t - 12.00) < 0.10 || Math.abs(t - 14.50) < 0.14 ||
+      Math.abs(t - 17.00) < 0.10;
+    const inDrop = (t >= 14.5 && t < 16.92);
+    const ab = (isTrans ? 7 : 0) + (inDrop ? drop * 11 : 0) + (t >= 13.5 && t < 14.48 ? 4 : 0);
+    const sm = (inDrop ? 11 * drop : 0) + (isTrans && t < 16.9 ? 5 : 0);
+    const sx = (hash1(f * 13.3) - 0.5) * 2 * sm, sy = (hash1(f * 27.7) - 0.5) * 2 * sm;
+    const cz = (t < 17.0 ? 1 + kick * 0.011 + snare * 0.006 : 1);
+
+    bctx.save(); bctx.setTransform(1,0,0,1,0,0);
+    bctx.translate(W/2 + sx, H/2 + sy); bctx.scale(cz, cz); bctx.translate(-W/2, -H/2);
+    if (t < 2.0) scene1Ignition(bctx, t, f);
+    else if (t < 4.5) scene2Swiss(bctx, t, f);
+    else if (t < 7.0) scene3Morph(bctx, t, f);
+    else if (t < 9.5) scene4Sculpture3D(bctx, t, f);
+    else if (t < 12.0) scene5UI(bctx, t, f);
+    else if (t < 14.5) scene6Liquid(bctx, t, f);
+    else if (t < 17.0) scene7Drop(bctx, t, f);
+    else scene8Resolve(bctx, t, f);
+    bctx.restore();
+
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+    ctx.drawImage(bufCanvas, 0, 0);
+
+    if (ab > 1.2 && !(t >= 2.02 && t < 4.46)) {
+      ctx.save(); ctx.globalCompositeOperation = 'screen'; ctx.globalAlpha = Math.min(0.28, ab * 0.022);
+      ctx.drawImage(bufCanvas, -ab, 0); ctx.drawImage(bufCanvas, ab, 0); ctx.restore();
+    }
+
+    drawViewfinderHUD(ctx, t, f);
+
+    const vg = ctx.createRadialGradient(W/2, H/2, W * 0.4, W/2, H/2, H * 0.65);
+    vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.42)');
+    ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+
+    if (t < 19.75) {
+      const tile = grainTiles[f % grainTiles.length];
+      const ox = Math.floor(hash1(f * 5.1) * GRAIN_SIZE), oy = Math.floor(hash1(f * 9.7) * GRAIN_SIZE);
+      ctx.save(); ctx.globalAlpha = 0.50;
+      for (let gx = -ox; gx < W; gx += GRAIN_SIZE) for (let gy = -oy; gy < H; gy += GRAIN_SIZE) ctx.drawImage(tile, gx, gy);
+      ctx.restore();
+    }
+  }
+
+  window.renderFrame = renderFrame; window.TOTAL_FRAMES = TOTAL_FRAMES; window.FPS = FPS;
+
+  const params = new URLSearchParams(location.search);
+  if (params.has('headless')) { document.body.classList.add('headless'); renderFrame(0); return; }
+
+  const playBtn = document.getElementById('playBtn'), scrub = document.getElementById('scrub');
+  const tcEl = document.getElementById('tc'), aud = document.getElementById('aud');
+  let playing = false, curFrame = 0;
+  fetch('output/beat_data.json').then(r => r.ok ? r.json() : null).then(d => { if (d) window.BEAT_DATA = d; renderFrame(curFrame); }).catch(() => renderFrame(curFrame));
+  function tick() {
+    if (!playing) return;
+    const t = aud.currentTime;
+    if (t >= DURATION || aud.ended) { playing = false; playBtn.textContent = 'Play'; curFrame = TOTAL_FRAMES - 1; renderFrame(curFrame); return; }
+    curFrame = Math.min(TOTAL_FRAMES - 1, Math.floor(t * FPS)); scrub.value = curFrame;
+    tcEl.textContent = `00:${String(Math.floor(t)).padStart(2,'0')}.${String(Math.floor((t%1)*100)).padStart(2,'0')}`;
+    renderFrame(curFrame); requestAnimationFrame(tick);
+  }
+  playBtn.addEventListener('click', () => {
+    if (playing) { aud.pause(); playing = false; playBtn.textContent = 'Play'; }
+    else { if (aud.currentTime >= DURATION - 0.05) aud.currentTime = 0; aud.play().catch(()=>{}); playing = true; playBtn.textContent = 'Pause'; requestAnimationFrame(tick); }
+  });
+  scrub.addEventListener('input', () => {
+    curFrame = parseInt(scrub.value, 10) || 0; const t = curFrame / FPS; aud.currentTime = t;
+    tcEl.textContent = `00:${String(Math.floor(t)).padStart(2,'0')}.${String(Math.floor((t%1)*100)).padStart(2,'0')}`;
+    renderFrame(curFrame);
+  });
+  renderFrame(0);
+})();
+</script>
+</body>
+</html>

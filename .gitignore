@@ -1,0 +1,13 @@
+# Temporary render caches
+output/frames/
+output/frames_9x16/
+output/preview/
+output/preview_9x16/
+output/.chrome_profile/
+
+# Python / OS / Editor artifacts
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+*.log

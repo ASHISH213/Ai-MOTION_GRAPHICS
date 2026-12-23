@@ -1,0 +1,1889 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ANTIGRAVITY — Motion Showreel 2026</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: #050608;
+    color: #f4f1ea;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #stage {
+    position: relative;
+    width: 100vw; height: 100vh;
+    display: flex; align-items: center; justify-content: center;
+  }
+  canvas#c {
+    width: 1920px; height: 1080px;
+    max-width: 100vw; max-height: 100vh;
+    aspect-ratio: 16 / 9;
+    display: block;
+    background: #07080b;
+    box-shadow: 0 30px 90px rgba(0,0,0,0.75);
+  }
+  body.headless canvas#c {
+    width: 1920px !important; height: 1080px !important;
+    max-width: none !important; max-height: none !important;
+    box-shadow: none !important;
+  }
+  body.headless #stage {
+    width: 1920px; height: 1080px;
+    justify-content: flex-start; align-items: flex-start;
+  }
+  body.headless #hud { display: none !important; }
+  #hud {
+    position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 14px;
+    background: rgba(12,14,19,0.78); backdrop-filter: blur(12px);
+    border: 1px solid rgba(244,241,234,0.14);
+    border-radius: 999px; padding: 8px 18px;
+    font-size: 12px; letter-spacing: 0.08em;
+    z-index: 20;
+    transition: opacity .3s;
+  }
+  #hud button {
+    background: #ff3b1f; color: #f4f1ea; border: none;
+    border-radius: 999px; padding: 6px 14px;
+    font-weight: 700; font-size: 11px; letter-spacing: 0.1em;
+    cursor: pointer; text-transform: uppercase;
+  }
+  #hud input[type=range] { width: 280px; accent-color: #ff3b1f; cursor: pointer; }
+  #hud span { font-family: 'Consolas', monospace; opacity: 0.85; min-width: 78px; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c" width="1920" height="1080"></canvas>
+</div>
+<div id="hud">
+  <button id="playBtn">Play</button>
+  <input id="scrub" type="range" min="0" max="1199" value="0" />
+  <span id="tc">00:00.00</span>
+</div>
+<audio id="aud" src="output/soundtrack.wav" preload="auto"></audio>
+
+<script>
+(() => {
+  'use strict';
+
+  const W = 1920, H = 1080;
+  const CX = W * 0.5, CY = H * 0.5;
+  const FPS = 60;
+  const DURATION = 20.0;
+  const TOTAL_FRAMES = 1200;
+
+  // Color Palette — Swiss Brutalist x Neon Obsidian
+  const C = {
+    bg: '#07080B',
+    bg2: '#0E1118',
+    bone: '#F4F1EA',
+    ink: '#0A0B0E',
+    accent: '#FF3B1F',   // International Vermilion
+    lime: '#D6FF3F',     // Acid Lime (Drop)
+    cyan: '#3BF0FF',     // Electric Cyan (3D/UI)
+    indigo: '#4255FF',   // Deep Cobalt (Liquid)
+    slate: '#8A93A6',
+    grid: 'rgba(244,241,234,0.10)',
+    gridDark: 'rgba(10,11,14,0.12)',
+  };
+
+  const FONT_DISP = "'Bahnschrift', 'Segoe UI', 'Arial Black', sans-serif";
+  const FONT_UI   = "'Segoe UI', 'Bahnschrift', sans-serif";
+  const FONT_MONO = "'Consolas', 'Courier New', monospace";
+  const FONT_SERIF = "'Georgia', 'Times New Roman', serif";
+
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  // Offscreen buffer for RGB chromatic aberration & compositing
+  const bufCanvas = document.createElement('canvas');
+  bufCanvas.width = W; bufCanvas.height = H;
+  const bctx = bufCanvas.getContext('2d');
+
+  // Pre-rendered film grain tiles (fast authentic analog texture)
+  const GRAIN_SIZE = 256;
+  const grainTiles = [];
+  let gSeed = 1337;
+  const randG = () => {
+    gSeed = (gSeed * 1664525 + 1013904223) >>> 0;
+    return gSeed / 4294967296;
+  };
+  for (let k = 0; k < 4; k++) {
+    const gc = document.createElement('canvas');
+    gc.width = GRAIN_SIZE; gc.height = GRAIN_SIZE;
+    const gx = gc.getContext('2d');
+    const img = gx.createImageData(GRAIN_SIZE, GRAIN_SIZE);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const v = Math.floor(randG() * 255);
+      d[i] = v; d[i+1] = v; d[i+2] = v; d[i+3] = 28;
+    }
+    gx.putImageData(img, 0, 0);
+    grainTiles.push(gc);
+  }
+
+  // Deterministic PRNG for particles/stars
+  function mulberry32(a) {
+    return function() {
+      let t = a += 0x6D2B79F5;
+      t = Math.imul(t ^ t >>> 15, t | 1);
+      t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+
+  // Pre-generate deterministic star/dust particles
+  const rDust = mulberry32(202604);
+  const DUST = Array.from({ length: 140 }, () => ({
+    x: rDust() * W, y: rDust() * H,
+    r: 0.7 + rDust() * 2.2,
+    spd: 8 + rDust() * 28,
+    ph: rDust() * Math.PI * 2,
+    a: 0.12 + rDust() * 0.45,
+  }));
+
+  const rConf = mulberry32(99173);
+  const CONFETTI = Array.from({ length: 42 }, () => ({
+    ang: rConf() * Math.PI * 2,
+    spd: 140 + rConf() * 340,
+    len: 8 + rConf() * 18,
+    w: 2 + rConf() * 4,
+    spin: (rConf() - 0.5) * 10,
+    col: [C.accent, C.cyan, C.bone, C.lime][Math.floor(rConf() * 4)],
+  }));
+
+  // =========================================================
+  // MATH & EASING LIBRARY
+  // =========================================================
+  const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const invLerp = (a, b, v) => clamp((v - a) / (b - a), 0, 1);
+  const easeOutCubic = t => 1 - Math.pow(1 - t, 3);
+  const easeInCubic = t => t * t * t;
+  const easeInOutCubic = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  const easeOutExpo = t => t >= 1 ? 1 : 1 - Math.pow(2, -10 * t);
+  const easeInExpo = t => t <= 0 ? 0 : Math.pow(2, 10 * t - 10);
+  const easeInOutQuint = t => t < 0.5 ? 16 * t * t * t * t * t : 1 - Math.pow(-2 * t + 2, 5) / 2;
+  const easeOutQuart = t => 1 - Math.pow(1 - t, 4);
+  const easeOutBack = (t, s = 1.70158) => 1 + (s + 1) * Math.pow(t - 1, 3) + s * Math.pow(t - 1, 2);
+  const easeOutElastic = t => {
+    if (t <= 0) return 0; if (t >= 1) return 1;
+    return Math.pow(2, -10 * t) * Math.sin((t * 10 - 0.75) * (2 * Math.PI / 3)) + 1;
+  };
+  const spring01 = (t, freq = 10, decay = 7) => {
+    if (t <= 0) return 0;
+    return 1 - Math.exp(-decay * t) * Math.cos(freq * t);
+  };
+  const hash1 = n => {
+    const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+    return x - Math.floor(x);
+  };
+
+  // Smooth beat envelope accessor (reads injected window.BEAT_DATA or fallback pulse)
+  function env(name, frameIdx) {
+    const bd = window.BEAT_DATA;
+    if (bd && bd[name]) {
+      const i = Math.max(0, Math.min(bd[name].length - 1, frameIdx));
+      return bd[name][i];
+    }
+    const t = frameIdx / FPS;
+    const beatFrac = (t * 2) % 1;
+    if (name === 'kick') return Math.exp(-beatFrac * 6.5);
+    if (name === 'snare') return Math.exp(-(((t + 0.5) * 1) % 1) * 7.5);
+    if (name === 'drop') return (t >= 14.5 && t < 17) ? Math.exp(-((t * 4) % 1) * 6) : 0;
+    return 0.4 + 0.4 * Math.exp(-beatFrac * 5);
+  }
+
+  // Drawing helpers
+  function roundRect(g, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  }
+
+  function trackedText(g, text, x, y, spacing = 0, align = 'center') {
+    if (!spacing) {
+      g.textAlign = align;
+      g.fillText(text, x, y);
+      return;
+    }
+    const chars = [...text];
+    const widths = chars.map(ch => g.measureText(ch).width);
+    const totalW = widths.reduce((a, b) => a + b, 0) + spacing * (chars.length - 1);
+    let cx = align === 'center' ? x - totalW / 2 : (align === 'right' ? x - totalW : x);
+    g.textAlign = 'left';
+    for (let i = 0; i < chars.length; i++) {
+      g.fillText(chars[i], cx, y);
+      cx += widths[i] + spacing;
+    }
+  }
+
+  function drawStaggeredWord(g, word, cx, cy, tLocal, opts = {}) {
+    const {
+      size = 240, weight = '700', font = FONT_DISP,
+      color = C.bone, stagger = 0.032, dur = 0.48,
+      spacing = 8, fromY = 1.05, outline = false, strokeW = 3,
+      exitP = 0,
+    } = opts;
+    g.save();
+    g.font = `${weight} ${size}px ${font}`;
+    g.textBaseline = 'middle';
+    const chars = [...word];
+    const widths = chars.map(ch => g.measureText(ch).width);
+    const totalW = widths.reduce((a, b) => a + b, 0) + spacing * (chars.length - 1);
+    let x = cx - totalW / 2;
+    const maskH = size * 1.18;
+
+    for (let i = 0; i < chars.length; i++) {
+      const p = clamp((tLocal - i * stagger) / dur, 0, 1);
+      const e = easeOutExpo(p);
+      const ex = easeInCubic(clamp(exitP * 1.3 - i * 0.04, 0, 1));
+      const yOff = (1 - e) * size * fromY - ex * size * 1.15;
+      const scY = lerp(1.22, 1.0, e);
+
+      g.save();
+      g.beginPath();
+      g.rect(x - 16, cy - maskH / 2, widths[i] + 32, maskH);
+      g.clip();
+      g.translate(x + widths[i] / 2, cy + yOff);
+      g.scale(1, scY);
+      g.textAlign = 'center';
+      if (outline) {
+        g.strokeStyle = color;
+        g.lineWidth = strokeW;
+        g.strokeText(chars[i], 0, 4);
+      } else {
+        g.fillStyle = color;
+        g.fillText(chars[i], 0, 4);
+      }
+      g.restore();
+      x += widths[i] + spacing;
+    }
+    g.restore();
+  }
+
+  function drawGrid(g, color, step = 120, alpha = 1) {
+    g.save();
+    g.globalAlpha = alpha;
+    g.strokeStyle = color;
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let x = (W % step) / 2; x < W; x += step) {
+      g.moveTo(x, 0); g.lineTo(x, H);
+    }
+    for (let y = (H % step) / 2; y < H; y += step) {
+      g.moveTo(0, y); g.lineTo(W, y);
+    }
+    g.stroke();
+    g.restore();
+  }
+
+  function drawCrosshair(g, x, y, size, color, alpha = 1) {
+    g.save();
+    g.globalAlpha = alpha;
+    g.strokeStyle = color;
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.moveTo(x - size, y); g.lineTo(x + size, y);
+    g.moveTo(x, y - size); g.lineTo(x, y + size);
+    g.stroke();
+    g.restore();
+  }
+
+  // =========================================================
+  // SCENE 1 (0.00 - 2.00s): KINETIC IGNITION (HOOK)
+  // =========================================================
+  function scene1Ignition(g, t, f) {
+    const kick = env('kick', f);
+    const snare = env('snare', f);
+
+    g.fillStyle = C.bg;
+    g.fillRect(0, 0, W, H);
+
+    // Subtle glowing radial aura pulsing with intro sub
+    const aura = g.createRadialGradient(CX, CY, 40, CX, CY, 900);
+    aura.addColorStop(0, `rgba(255,59,31,${0.14 + 0.16 * kick})`);
+    aura.addColorStop(0.45, 'rgba(255,59,31,0.03)');
+    aura.addColorStop(1, 'rgba(7,8,11,0)');
+    g.fillStyle = aura;
+    g.fillRect(0, 0, W, H);
+
+    // Swiss registration grid draws in from center
+    const gridP = easeOutExpo(invLerp(0.08, 0.72, t));
+    drawGrid(g, C.grid, 120, gridP * 0.85);
+
+    // Crosshairs at rule intersections
+    if (gridP > 0.2) {
+      const ca = invLerp(0.2, 0.75, t) * 0.45;
+      for (const gx of [360, 720, 1200, 1560]) {
+        for (const gy of [240, 840]) {
+          drawCrosshair(g, gx, gy, 11, C.bone, ca);
+        }
+      }
+    }
+
+    // Concentric precision reticle rings
+    const ringP = easeOutExpo(invLerp(0.05, 0.85, t));
+    g.save();
+    g.translate(CX, CY);
+    g.strokeStyle = 'rgba(244,241,234,0.16)';
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.arc(0, 0, 340 * ringP + kick * 12, 0, Math.PI * 2);
+    g.stroke();
+
+    // Rotating dashed outer arc
+    g.save();
+    g.rotate(t * 0.45);
+    g.strokeStyle = C.accent;
+    g.lineWidth = 3;
+    g.setLineDash([42, 26]);
+    g.beginPath();
+    g.arc(0, 0, 420 * ringP, 0, Math.PI * 1.45 * ringP);
+    g.stroke();
+    g.setLineDash([]);
+    g.restore();
+
+    // Inner counter-rotating tick ring
+    g.save();
+    g.rotate(-t * 0.7);
+    const tickAlpha = invLerp(0.2, 0.65, t) * 0.55;
+    g.strokeStyle = `rgba(244,241,234,${tickAlpha})`;
+    g.lineWidth = 1.5;
+    for (let i = 0; i < 48; i++) {
+      const a = (i / 48) * Math.PI * 2;
+      const major = i % 6 === 0;
+      const r0 = major ? 358 : 368;
+      const r1 = 382;
+      g.beginPath();
+      g.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+      g.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+      g.stroke();
+    }
+    g.restore();
+    g.restore();
+
+    // Initial blazing vermilion laser line across horizon (0.0 -> 0.42)
+    if (t < 0.75) {
+      const lw = easeOutExpo(invLerp(0.0, 0.28, t)) * W;
+      const la = 1 - easeInCubic(invLerp(0.32, 0.75, t));
+      const thick = Math.max(1.5, (1 - invLerp(0.18, 0.55, t)) * 18);
+      g.save();
+      g.globalAlpha = la;
+      g.fillStyle = C.accent;
+      g.shadowColor = C.accent;
+      g.shadowBlur = 32;
+      g.fillRect(CX - lw / 2, CY - thick / 2, lw, thick);
+      g.restore();
+    }
+
+    // Small editorial kicker line above
+    const kickerP = easeOutExpo(invLerp(0.35, 0.85, t));
+    if (kickerP > 0 && t < 1.85) {
+      g.save();
+      g.globalAlpha = kickerP * (1 - invLerp(1.62, 1.85, t));
+      g.fillStyle = C.accent;
+      g.font = `700 22px ${FONT_MONO}`;
+      trackedText(g, 'SHOWREEL  //  2026 EDITION', CX, CY - 195 + (1 - kickerP) * 18, 9);
+      g.restore();
+    }
+
+    // Hero kinetic headline: MOTION (0.28 -> 1.28) then REEL '26 (1.22 -> 2.00)
+    const flipP = invLerp(1.18, 1.38, t);
+    if (t < 1.42) {
+      const zoomEcho = 1 + kick * 0.035;
+      g.save();
+      g.translate(CX, CY);
+      g.scale(zoomEcho, zoomEcho);
+      // Hollow ghost echoes on beat hit
+      if (t >= 0.45 && t < 1.25) {
+        g.save();
+        g.globalAlpha = 0.14 + 0.18 * kick;
+        drawStaggeredWord(g, 'MOTION', 0, -148, t - 0.30, {
+          size: 270, color: C.bone, outline: true, strokeW: 2, spacing: 18, exitP: flipP
+        });
+        drawStaggeredWord(g, 'MOTION', 0, 148, t - 0.34, {
+          size: 270, color: C.accent, outline: true, strokeW: 2, spacing: 18, exitP: flipP
+        });
+        g.restore();
+      }
+      drawStaggeredWord(g, 'MOTION', 0, 0, t - 0.24, {
+        size: 310, color: C.bone, spacing: 20 + easeOutExpo(invLerp(0.3, 1.2, t)) * 12,
+        dur: 0.42, stagger: 0.032, exitP: flipP
+      });
+      g.restore();
+    }
+
+    if (t >= 1.18) {
+      const t2 = t - 1.18;
+      const slamScale = 1 + (1 - easeOutBack(clamp(t2 / 0.32), 1.9)) * 0.35 + snare * 0.03;
+      g.save();
+      g.translate(CX, CY);
+      g.scale(slamScale, slamScale);
+      // Vermilion accent slab behind "'26"
+      const slabW = easeOutExpo(invLerp(0.10, 0.36, t2)) * 395;
+      g.fillStyle = C.accent;
+      g.fillRect(160, -135, slabW, 270);
+      drawStaggeredWord(g, "REEL '26", 0, 0, t2, {
+        size: 255, color: C.bone, spacing: 14, dur: 0.34, stagger: 0.025
+      });
+      g.restore();
+    }
+
+    // Bottom technical strip
+    const bP = easeOutExpo(invLerp(0.42, 0.95, t));
+    g.save();
+    g.globalAlpha = bP * (1 - invLerp(1.62, 1.90, t));
+    g.fillStyle = C.slate;
+    g.font = `400 18px ${FONT_MONO}`;
+    trackedText(g, 'DIRECTION  ·  TYPOGRAPHY  ·  3D  ·  PROCEDURAL SYSTEMS', CX, CY + 205, 5);
+    g.restore();
+
+    // Motivated Transition Out: Expanding Bone-White Portal Circle (1.72 -> 2.00s)
+    if (t > 1.70) {
+      const tp = easeInExpo(invLerp(1.70, 2.00, t));
+      const rad = tp * 1350;
+      g.save();
+      g.fillStyle = C.bone;
+      g.beginPath();
+      g.arc(CX, CY, rad, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    }
+  }
+
+  // =========================================================
+  // SCENE 2 (2.00 - 4.50s): EDITORIAL SWISS TYPOGRAPHY
+  // =========================================================
+  function scene2Swiss(g, t, f) {
+    const tl = t - 2.0; // 0 -> 2.5s
+    const kick = env('kick', f);
+
+    // Stark Bone White Editorial Flip
+    g.fillStyle = C.bone;
+    g.fillRect(0, 0, W, H);
+
+    // Subtle light architectural drafting grid
+    drawGrid(g, C.gridDark, 120, 0.75);
+
+    // Scrolling giant hollow marquee ribbons (opposite directions)
+    g.save();
+    g.font = `700 220px ${FONT_DISP}`;
+    g.textBaseline = 'middle';
+    g.strokeStyle = 'rgba(10,11,14,0.065)';
+    g.lineWidth = 2.5;
+    const marq = 'SWISS KINETIC SYSTEMS  •  GRID ARCHITECTURE  •  ';
+    const mw = g.measureText(marq).width;
+    const mx1 = -((tl * 260) % mw);
+    const mx2 = ((tl * 220) % mw) - mw;
+    g.strokeText(marq + marq, mx1, 165);
+    g.strokeText(marq + marq, mx2, H - 155);
+    g.restore();
+
+    // Animated razor-sharp ink bento lines (inset cleanly inside viewfinder margin)
+    const lineP = easeOutExpo(invLerp(0.0, 0.45, tl));
+    g.save();
+    g.strokeStyle = C.ink;
+    g.lineWidth = 2.5;
+    // Left vertical rail
+    g.beginPath(); g.moveTo(220, 118); g.lineTo(220, 118 + (H - 236) * lineP); g.stroke();
+    // Right vertical rail
+    g.beginPath(); g.moveTo(W - 220, H - 118); g.lineTo(W - 220, H - 118 - (H - 236) * lineP); g.stroke();
+    // Horizontal bands
+    g.beginPath(); g.moveTo(76, 290); g.lineTo(76 + (W - 152) * lineP, 290); g.stroke();
+    g.beginPath(); g.moveTo(W - 76, H - 290); g.lineTo(W - 76 - (W - 152) * lineP, H - 290); g.stroke();
+    g.restore();
+
+    // Editorial corner metadata
+    g.save();
+    g.fillStyle = C.ink;
+    g.font = `700 20px ${FONT_MONO}`;
+    g.textAlign = 'left';
+    g.fillText('02 / TYPOGRAPHY', 248, 256);
+    g.fillText('RATIO 16:9  •  12×8 GRID', 248, H - 246);
+    g.textAlign = 'right';
+    g.fillStyle = C.accent;
+    g.fillText('120 BPM SYNC', W - 248, 256);
+    g.fillStyle = C.ink;
+    g.fillText('SWISS / MODERNIST', W - 248, H - 246);
+    g.restore();
+
+    // Rotating minimal starburst badge on top-right (clean breathing room)
+    g.save();
+    g.translate(W - 310, 348);
+    g.rotate(tl * 1.4);
+    const bScale = easeOutBack(invLerp(0.15, 0.55, tl), 1.5);
+    g.scale(bScale, bScale);
+    g.fillStyle = C.accent;
+    g.beginPath();
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      const r = i % 2 === 0 ? 44 + kick * 5 : 22;
+      i === 0 ? g.moveTo(Math.cos(a) * r, Math.sin(a) * r) : g.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    g.closePath();
+    g.fill();
+    g.restore();
+
+    // Word beat cycle: FORM (0.0-0.5), RHYTHM (0.5-1.0), TIMING (1.0-1.5), WEIGHT (1.5-2.0), LOCKUP (2.0-2.5)
+    const words = [
+      { w: 'FORM',   t0: 0.00, t1: 0.52, num: '01', col: C.ink,    slab: C.accent, slabX: -520, slabW: 1040 },
+      { w: 'RHYTHM', t0: 0.50, t1: 1.02, num: '02', col: C.bone,   slab: C.ink,    slabX: -660, slabW: 1320 },
+      { w: 'TIMING', t0: 1.00, t1: 1.52, num: '03', col: C.ink,    slab: C.lime,   slabX: -640, slabW: 1280 },
+      { w: 'WEIGHT', t0: 1.50, t1: 2.02, num: '04', col: C.bone,   slab: C.accent, slabX: -680, slabW: 1360 },
+    ];
+
+    for (const item of words) {
+      if (tl >= item.t0 && tl < item.t1) {
+        const dt = tl - item.t0;
+        const enter = easeOutExpo(clamp(dt / 0.24));
+        const punch = 1 + (1 - easeOutCubic(clamp(dt / 0.28))) * 0.14 + kick * 0.025;
+
+        g.save();
+        g.translate(CX, CY);
+        g.scale(punch, punch);
+
+        // Slamming architectural accent block
+        const sw = item.slabW * enter;
+        g.fillStyle = item.slab;
+        g.fillRect(item.slabX, -150, sw, 300);
+
+        // Giant numeral ghost (positioned cleanly above slab)
+        g.save();
+        g.globalAlpha = 0.24;
+        g.fillStyle = C.ink;
+        g.font = `700 84px ${FONT_MONO}`;
+        g.textAlign = 'left';
+        g.textBaseline = 'top';
+        g.fillText(item.num, -708, -242);
+        g.restore();
+
+        drawStaggeredWord(g, item.w, 0, 6, dt, {
+          size: 295, color: item.col, spacing: 18, dur: 0.26, stagger: 0.022
+        });
+        g.restore();
+      }
+    }
+
+    // Final Swiss Lockup (2.00 -> 2.50s local)
+    if (tl >= 2.00) {
+      const dt = tl - 2.00;
+      const enter = easeOutExpo(clamp(dt / 0.20));
+      g.save();
+      g.fillStyle = C.ink;
+      g.fillRect(220, 290, (W - 440) * enter, H - 580);
+
+      drawStaggeredWord(g, 'CRAFTED', CX, CY - 95, dt, {
+        size: 185, color: C.bone, spacing: 26, dur: 0.18, stagger: 0.011
+      });
+      drawStaggeredWord(g, 'IN MOTION', CX, CY + 92, dt - 0.03, {
+        size: 185, color: C.accent, spacing: 22, dur: 0.18, stagger: 0.011
+      });
+      g.restore();
+    }
+
+    // Diagonal ink shutter wipe into Scene 3 (2.22 -> 2.50s local)
+    if (tl > 2.20) {
+      const wp = easeInOutQuint(invLerp(2.20, 2.50, tl));
+      g.save();
+      g.fillStyle = C.bg;
+      g.beginPath();
+      const shift = wp * (W + 700) - 350;
+      g.moveTo(-350, 0);
+      g.lineTo(shift + 280, 0);
+      g.lineTo(shift - 220, H);
+      g.lineTo(-350, H);
+      g.closePath();
+      g.fill();
+      // Razor vermilion leading edge line
+      g.strokeStyle = C.accent;
+      g.lineWidth = 8;
+      g.beginPath();
+      g.moveTo(shift + 280, 0);
+      g.lineTo(shift - 220, H);
+      g.stroke();
+      g.restore();
+    }
+  }
+
+  // =========================================================
+  // SCENE 3 (4.50 - 7.00s): GEOMETRIC MORPHING & BEZIER CRAFT
+  // =========================================================
+  function polyRadius(theta, mode) {
+    // mode 0: circle, 1: squircle, 2: 6-point star, 3: sharp diamond, 4: flower rosette
+    const c = Math.cos, s = Math.sin;
+    if (mode === 0) return 1.0;
+    if (mode === 1) {
+      const p = 5.0;
+      return Math.pow(Math.pow(Math.abs(c(theta)), p) + Math.pow(Math.abs(s(theta)), p), -1 / p);
+    }
+    if (mode === 2) return 0.72 + 0.38 * Math.pow(Math.abs(c(3 * theta)), 1.6);
+    if (mode === 3) return 0.92 / (Math.abs(c(theta)) + Math.abs(s(theta)) + 0.001) * 0.76;
+    return 0.74 + 0.32 * c(8 * theta);
+  }
+
+  function traceMorph(g, cx, cy, baseR, mFloat, rot, steps = 160) {
+    const m0 = Math.floor(mFloat) % 5;
+    const m1 = (m0 + 1) % 5;
+    const frac = easeInOutCubic(mFloat - Math.floor(mFloat));
+    g.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const r0 = polyRadius(a, m0);
+      const r1 = polyRadius(a, m1);
+      const r = baseR * lerp(r0, r1, frac);
+      const px = cx + Math.cos(a + rot) * r;
+      const py = cy + Math.sin(a + rot) * r;
+      i === 0 ? g.moveTo(px, py) : g.lineTo(px, py);
+    }
+    g.closePath();
+  }
+
+  function scene3Morph(g, t, f) {
+    const tl = t - 4.5; // 0 -> 2.5s
+    const kick = env('kick', f);
+
+    g.fillStyle = C.bg;
+    g.fillRect(0, 0, W, H);
+    drawGrid(g, C.grid, 120, 0.55);
+
+    // Subtle radial spotlight
+    const rg = g.createRadialGradient(CX, CY, 60, CX, CY, 780);
+    rg.addColorStop(0, `rgba(255,59,31,${0.18 + 0.12 * kick})`);
+    rg.addColorStop(1, 'rgba(7,8,11,0)');
+    g.fillStyle = rg;
+    g.fillRect(0, 0, W, H);
+
+    // Continuous morph index driven by timeline
+    const mFloat = tl * 1.65;
+    const baseR = 235 + kick * 24;
+    const rot = tl * 0.95;
+
+    // 7 concentric echo ribbon outlines
+    for (let k = 6; k >= 0; k--) {
+      const lag = k * 0.14;
+      const sc = 1 + k * 0.21;
+      g.save();
+      traceMorph(g, CX, CY, baseR * sc, Math.max(0, mFloat - lag), rot - k * 0.11);
+      if (k === 0) {
+        const grad = g.createLinearGradient(CX - 250, CY - 250, CX + 250, CY + 250);
+        grad.addColorStop(0, C.accent);
+        grad.addColorStop(0.55, '#FF7A2F');
+        grad.addColorStop(1, '#FF3B7F');
+        g.fillStyle = grad;
+        g.shadowColor = C.accent;
+        g.shadowBlur = 45;
+        g.fill();
+      } else {
+        g.strokeStyle = k % 2 === 0 ? `rgba(244,241,234,${0.32 - k * 0.04})` : `rgba(255,59,31,${0.48 - k * 0.06})`;
+        g.lineWidth = k === 1 ? 3 : 1.6;
+        g.stroke();
+      }
+      g.restore();
+    }
+
+    // Inner core crisp inverted shape
+    g.save();
+    traceMorph(g, CX, CY, 88 + kick * 12, mFloat + 1.2, -rot * 1.8);
+    g.fillStyle = C.bg;
+    g.fill();
+    g.strokeStyle = C.bone;
+    g.lineWidth = 3;
+    g.stroke();
+    g.restore();
+
+    // Orbiting satellite orbs with spring squash & stretch
+    for (let i = 0; i < 4; i++) {
+      const ang = tl * 2.2 + i * (Math.PI / 2);
+      const orbR = 370 + Math.sin(tl * 4 + i) * 28 + kick * 18;
+      const ox = CX + Math.cos(ang) * orbR;
+      const oy = CY + Math.sin(ang) * orbR * 0.68;
+      const stretch = 1 + 0.25 * kick;
+      g.save();
+      g.translate(ox, oy);
+      g.rotate(ang + Math.PI / 2);
+      g.scale(stretch, 1 / stretch);
+      g.fillStyle = i % 2 === 0 ? C.bone : C.lime;
+      g.beginPath();
+      g.arc(0, 0, 14, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    }
+
+    // Left HUD Card: Live Animated Bezier Easing Curve Graph!
+    const bp = easeOutExpo(invLerp(0.12, 0.58, tl));
+    g.save();
+    g.globalAlpha = bp;
+    const gx = 115, gy = 340, gs = 270;
+    roundRect(g, gx - 28, gy - 68, gs + 56, gs + 124, 18);
+    g.fillStyle = 'rgba(14,17,24,0.82)';
+    g.fill();
+    g.strokeStyle = 'rgba(244,241,234,0.16)';
+    g.lineWidth = 1.5;
+    g.stroke();
+
+    g.fillStyle = C.slate;
+    g.font = `700 15px ${FONT_MONO}`;
+    g.textAlign = 'left';
+    g.fillText('EASE / BEZIER CURVE', gx, gy - 34);
+
+    // Axis box
+    g.strokeStyle = 'rgba(244,241,234,0.22)';
+    g.lineWidth = 1;
+    g.strokeRect(gx, gy, gs, gs);
+
+    // Animated handles
+    const h1x = gx + gs * (0.16 + 0.14 * Math.sin(tl * 2.5));
+    const h1y = gy + gs * (1 - (0.98 - 0.12 * Math.cos(tl * 2.5)));
+    const h2x = gx + gs * (0.30 + 0.18 * Math.cos(tl * 2.0));
+    const h2y = gy + gs * (1 - 1.0);
+
+    // Tangent handle lines
+    g.strokeStyle = C.cyan;
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(gx, gy + gs); g.lineTo(h1x, h1y);
+    g.moveTo(gx + gs, gy); g.lineTo(h2x, h2y);
+    g.stroke();
+
+    // Curve
+    g.strokeStyle = C.accent;
+    g.lineWidth = 4;
+    g.beginPath();
+    g.moveTo(gx, gy + gs);
+    g.bezierCurveTo(h1x, h1y, h2x, h2y, gx + gs, gy);
+    g.stroke();
+
+    // Moving dot along curve
+    const u = (tl * 0.95) % 1;
+    const invU = 1 - u;
+    const dotX = invU**3*gx + 3*invU**2*u*h1x + 3*invU*u**2*h2x + u**3*(gx+gs);
+    const dotY = invU**3*(gy+gs) + 3*invU**2*u*h1y + 3*invU*u**2*h2y + u**3*gy;
+    g.fillStyle = C.bone;
+    g.beginPath(); g.arc(dotX, dotY, 8, 0, Math.PI * 2); g.fill();
+    g.fillStyle = C.cyan;
+    g.beginPath(); g.arc(h1x, h1y, 6, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(h2x, h2y, 6, 0, Math.PI * 2); g.fill();
+
+    g.fillStyle = C.bone;
+    g.font = `400 14px ${FONT_MONO}`;
+    g.fillText(`0.16, 1.00, 0.30, 1.00`, gx, gy + gs + 32);
+    g.restore();
+
+    // Right Editorial Callout
+    g.save();
+    g.globalAlpha = bp;
+    g.textAlign = 'right';
+    g.fillStyle = C.accent;
+    g.font = `700 18px ${FONT_MONO}`;
+    g.fillText('03 / PROCEDURAL MORPH', W - 115, 435);
+    g.fillStyle = C.bone;
+    g.font = `700 72px ${FONT_DISP}`;
+    g.fillText('FLUID', W - 115, 515);
+    g.fillText('PHYSICS', W - 115, 588);
+    g.fillStyle = C.slate;
+    g.font = `400 18px ${FONT_MONO}`;
+    g.fillText('HARMONIC INTERPOLATION', W - 115, 645);
+    g.restore();
+
+    // Transition Out: Zoom iris into center vortex (2.22 -> 2.50s local)
+    if (tl > 2.18) {
+      const zp = easeInExpo(invLerp(2.18, 2.50, tl));
+      g.save();
+      g.fillStyle = C.bg;
+      g.globalAlpha = zp;
+      g.fillRect(0, 0, W, H);
+      g.globalAlpha = 1;
+      g.strokeStyle = C.cyan;
+      g.lineWidth = 4 * (1 - zp * 0.5);
+      g.beginPath();
+      g.arc(CX, CY, 45 + zp * 1300, 0, Math.PI * 2);
+      g.stroke();
+      g.restore();
+    }
+  }
+
+  // =========================================================
+  // SCENE 4 (7.00 - 9.50s): REAL-TIME 3D KINETIC SCULPTURE
+  // =========================================================
+  function rot3(p, rx, ry, rz) {
+    let [x, y, z] = p;
+    // X
+    let y1 = y * Math.cos(rx) - z * Math.sin(rx);
+    let z1 = y * Math.sin(rx) + z * Math.cos(rx);
+    y = y1; z = z1;
+    // Y
+    let x1 = x * Math.cos(ry) + z * Math.sin(ry);
+    z1 = -x * Math.sin(ry) + z * Math.cos(ry);
+    x = x1; z = z1;
+    // Z
+    x1 = x * Math.cos(rz) - y * Math.sin(rz);
+    y1 = x * Math.sin(rz) + y * Math.cos(rz);
+    return [x1, y1, z];
+  }
+
+  function proj3(p, fov = 860, dist = 6.6) {
+    const z = p[2] + dist;
+    const sc = fov / Math.max(0.5, z);
+    return [CX + p[0] * sc, CY + p[1] * sc, z, sc];
+  }
+
+  function draw3DCube(g, facesOut, center, size, rx, ry, rz, baseRgb, wireCol, alpha = 1) {
+    const hs = size * 0.5;
+    const localV = [
+      [-hs,-hs,-hs],[hs,-hs,-hs],[hs,hs,-hs],[-hs,hs,-hs],
+      [-hs,-hs, hs],[hs,-hs, hs],[hs,hs, hs],[-hs,hs, hs],
+    ];
+    const worldV = localV.map(v => {
+      const r = rot3(v, rx, ry, rz);
+      return [r[0] + center[0], r[1] + center[1], r[2] + center[2]];
+    });
+    const fIdx = [
+      [0,1,2,3], [5,4,7,6], [4,0,3,7],
+      [1,5,6,2], [4,5,1,0], [3,2,6,7],
+    ];
+    const light = normalize3([0.55, -0.68, -0.5]);
+    for (const fi of fIdx) {
+      const a = worldV[fi[0]], b = worldV[fi[1]], c = worldV[fi[2]], d = worldV[fi[3]];
+      const u = [b[0]-a[0], b[1]-a[1], b[2]-a[2]];
+      const v = [c[0]-a[0], c[1]-a[1], c[2]-a[2]];
+      const n = normalize3([u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]]);
+      const avgZ = (a[2]+b[2]+c[2]+d[2]) * 0.25;
+      // Backface cull relative to camera at (0,0,-dist)
+      const diff = Math.max(0, n[0]*light[0] + n[1]*light[1] + n[2]*light[2]);
+      const spec = Math.pow(Math.max(0, diff), 8) * 0.72;
+      const shade = 0.36 + 0.86 * diff;
+      const pts = [proj3(a), proj3(b), proj3(c), proj3(d)];
+      facesOut.push({
+        z: avgZ,
+        pts,
+        fill: `rgba(${Math.min(255, Math.round(baseRgb[0]*shade + 255*spec))},${Math.min(255, Math.round(baseRgb[1]*shade + 255*spec))},${Math.min(255, Math.round(baseRgb[2]*shade + 255*spec))},${alpha})`,
+        stroke: wireCol,
+      });
+    }
+  }
+
+  function normalize3(v) {
+    const l = Math.hypot(v[0], v[1], v[2]) || 1;
+    return [v[0]/l, v[1]/l, v[2]/l];
+  }
+
+  function scene4Sculpture3D(g, t, f) {
+    const tl = t - 7.0; // 0 -> 2.5s
+    const kick = env('kick', f);
+
+    g.fillStyle = '#06070B';
+    g.fillRect(0, 0, W, H);
+
+    // Horizon atmospheric glow
+    const bgGlow = g.createRadialGradient(CX, CY, 30, CX, CY, 880);
+    bgGlow.addColorStop(0, `rgba(59,240,255,${0.14 + 0.1 * kick})`);
+    bgGlow.addColorStop(0.5, 'rgba(66,85,255,0.06)');
+    bgGlow.addColorStop(1, 'rgba(6,7,11,0)');
+    g.fillStyle = bgGlow;
+    g.fillRect(0, 0, W, H);
+
+    // 3D perspective floor grid
+    g.save();
+    g.strokeStyle = 'rgba(59,240,255,0.16)';
+    g.lineWidth = 1.2;
+    const gridScroll = (tl * 2.2) % 1;
+    for (let i = -10; i <= 10; i++) {
+      const p1 = proj3([i * 0.9, 2.35, -1.5], 760, 6.2);
+      const p2 = proj3([i * 0.9, 2.35, 11.5], 760, 6.2);
+      g.beginPath(); g.moveTo(p1[0], p1[1]); g.lineTo(p2[0], p2[1]); g.stroke();
+    }
+    for (let k = 0; k < 12; k++) {
+      const z = k - gridScroll;
+      const p1 = proj3([-9, 2.35, z], 760, 6.2);
+      const p2 = proj3([ 9, 2.35, z], 760, 6.2);
+      g.beginPath(); g.moveTo(p1[0], p1[1]); g.lineTo(p2[0], p2[1]); g.stroke();
+    }
+    g.restore();
+
+    // Build 3D geometry: morphs smoothly from twisting ribbon helix -> exploding 3x3x3 monolith cube!
+    const morphP = easeInOutQuint(invLerp(1.05, 1.65, tl));
+    const faces = [];
+    const camRx = 0.42 + Math.sin(tl * 1.1) * 0.16;
+    const camRy = tl * 1.05;
+
+    for (let ix = -1; ix <= 1; ix++) {
+      for (let iy = -1; iy <= 1; iy++) {
+        for (let iz = -1; iz <= 1; iz++) {
+          const idx = (ix + 1) * 9 + (iy + 1) * 3 + (iz + 1);
+          // Formation A: twisting helical ribbon
+          const ang = (idx / 27) * Math.PI * 4 + tl * 2.4;
+          const rHel = 1.65 + 0.25 * Math.sin(tl * 4 + idx);
+          const posA = [Math.cos(ang) * rHel, (idx - 13) * 0.125, Math.sin(ang) * rHel];
+
+          // Formation B: breathing 3x3x3 architectural voxel monolith
+          const explode = 0.88 + 0.28 * kick + 0.24 * Math.sin(tl * 3.8 + idx * 0.5);
+          const posB = [ix * explode, iy * explode, iz * explode];
+
+          const rawP = [
+            lerp(posA[0], posB[0], morphP),
+            lerp(posA[1], posB[1], morphP),
+            lerp(posA[2], posB[2], morphP),
+          ];
+          const wp = rot3(rawP, camRx, camRy, tl * 0.25);
+
+          const isHero = (idx === 13 || idx === 4 || idx === 22);
+          const isAccent = (idx % 5 === 0);
+          const col = isHero ? [255, 72, 38] : (isAccent ? [68, 245, 255] : [64, 78, 114]);
+          const wire = isHero ? 'rgba(244,241,234,0.8)' : 'rgba(59,240,255,0.45)';
+          const cubeSize = lerp(0.38, 0.58, morphP) * (isHero ? 1.18 : 1.0);
+          draw3DCube(g, faces, wp, cubeSize, camRx + tl * (isAccent ? 1.6 : 0.4), camRy + idx * 0.2, 0, col, wire, 0.96);
+        }
+      }
+    }
+
+    // Painter's algorithm sort (far -> near)
+    faces.sort((a, b) => b.z - a.z);
+    for (const fc of faces) {
+      g.beginPath();
+      g.moveTo(fc.pts[0][0], fc.pts[0][1]);
+      g.lineTo(fc.pts[1][0], fc.pts[1][1]);
+      g.lineTo(fc.pts[2][0], fc.pts[2][1]);
+      g.lineTo(fc.pts[3][0], fc.pts[3][1]);
+      g.closePath();
+      g.fillStyle = fc.fill;
+      g.fill();
+      g.strokeStyle = fc.stroke;
+      g.lineWidth = 1.25;
+      g.stroke();
+    }
+
+    // Floating orbital rings framing the sculpture
+    g.save();
+    g.translate(CX, CY);
+    g.rotate(-0.22);
+    g.strokeStyle = 'rgba(244,241,234,0.22)';
+    g.lineWidth = 1.6;
+    g.beginPath(); g.ellipse(0, 0, 490 + kick * 18, 130, 0, 0, Math.PI * 2); g.stroke();
+    g.restore();
+
+    // Minimalist Title Overlay
+    const titleP = easeOutExpo(invLerp(0.10, 0.55, tl));
+    g.save();
+    g.globalAlpha = titleP;
+    g.fillStyle = C.cyan;
+    g.font = `700 18px ${FONT_MONO}`;
+    g.textAlign = 'left';
+    g.fillText('04 / 3D PROCEDURAL SPACE', 120, 175);
+    g.fillStyle = C.bone;
+    g.font = `700 94px ${FONT_DISP}`;
+    g.fillText('DIMENSION', 116, 256);
+
+    g.textAlign = 'right';
+    g.fillStyle = C.slate;
+    g.font = `400 17px ${FONT_MONO}`;
+    g.fillText(`VERTS: ${27 * 8}  ·  FACES: ${faces.length}`, W - 120, H - 155);
+    g.fillText('PERSPECTIVE ENGINE // REAL-TIME', W - 120, H - 128);
+    g.restore();
+
+    // Glitch slice transition out (2.34 -> 2.50s local)
+    if (tl > 2.34) {
+      const gp = invLerp(2.34, 2.50, tl);
+      g.save();
+      for (let i = 0; i < 14; i++) {
+        const y = hash1(i * 11 + f) * H;
+        const h = 14 + hash1(i * 23 + f) * 58;
+        const col = i % 3 === 0 ? C.cyan : (i % 3 === 1 ? C.accent : C.bone);
+        g.globalAlpha = gp * 0.65;
+        g.fillStyle = col;
+        g.fillRect(0, y, W, h);
+      }
+      g.restore();
+    }
+  }
+
+  // =========================================================
+  // SCENE 5 (9.50 - 12.00s): PRODUCT UI & DATA MICRO-MOTION
+  // =========================================================
+  function scene5UI(g, t, f) {
+    const tl = t - 9.5; // 0 -> 2.5s
+    const kick = env('kick', f);
+    const lead = env('lead', f);
+
+    // Sleek dark obsidian gradient backdrop
+    const bg = g.createLinearGradient(0, 0, W, H);
+    bg.addColorStop(0, '#090C14');
+    bg.addColorStop(0.55, '#07080B');
+    bg.addColorStop(1, '#0D101B');
+    g.fillStyle = bg;
+    g.fillRect(0, 0, W, H);
+    drawGrid(g, 'rgba(244,241,234,0.055)', 80, 1);
+
+    // Ambient blue/vermilion orbs behind glass cards
+    const o1 = g.createRadialGradient(480, 340, 20, 480, 340, 460);
+    o1.addColorStop(0, 'rgba(59,240,255,0.22)'); o1.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = o1; g.fillRect(0, 0, W, H);
+    const o2 = g.createRadialGradient(1420, 720, 20, 1420, 720, 480);
+    o2.addColorStop(0, 'rgba(255,59,31,0.22)'); o2.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = o2; g.fillRect(0, 0, W, H);
+
+    // Subtle global floating card deck scale/collapse on exit
+    const exitP = easeInCubic(invLerp(2.15, 2.50, tl));
+    g.save();
+    g.translate(CX, CY + 22);
+    const deckScale = (1 - exitP * 0.42) * (0.96 + easeOutExpo(invLerp(0, 0.35, tl)) * 0.04);
+    g.scale(deckScale, deckScale);
+    g.rotate(Math.sin(tl * 1.1) * 0.012 - exitP * 0.06);
+    g.globalAlpha = 1 - exitP * 0.9;
+    g.translate(-CX, -CY - 22);
+
+    // ---- Card 1: Main Analytics Sparkline Card (Left) ----
+    const c1p = easeOutBack(invLerp(0.0, 0.45, tl), 1.35);
+    const c1x = 180, c1y = 220 + (1 - c1p) * 90, c1w = 960, c1h = 540;
+    g.save();
+    g.shadowColor = 'rgba(0,0,0,0.65)'; g.shadowBlur = 55; g.shadowOffsetY = 26;
+    roundRect(g, c1x, c1y, c1w, c1h, 28);
+    g.fillStyle = 'rgba(17,21,31,0.88)';
+    g.fill();
+    g.shadowBlur = 0; g.shadowOffsetY = 0;
+    g.strokeStyle = 'rgba(244,241,234,0.16)';
+    g.lineWidth = 1.5;
+    g.stroke();
+
+    // Header
+    g.fillStyle = C.slate;
+    g.font = `700 18px ${FONT_MONO}`;
+    g.textAlign = 'left';
+    g.fillText('LIVE ENGAGEMENT  •  Q4 SHOWCASE', c1x + 48, c1y + 62);
+
+    // Animated KPI counter
+    const countVal = Math.floor(easeOutExpo(invLerp(0.08, 1.35, tl)) * 1248900);
+    g.fillStyle = C.bone;
+    g.font = `700 88px ${FONT_DISP}`;
+    g.fillText(countVal.toLocaleString('en-US'), c1x + 46, c1y + 158);
+
+    // Positive pill badge
+    roundRect(g, c1x + 560, c1y + 104, 152, 46, 23);
+    g.fillStyle = 'rgba(214,255,63,0.16)'; g.fill();
+    g.strokeStyle = C.lime; g.lineWidth = 1.5; g.stroke();
+    g.fillStyle = C.lime;
+    g.font = `700 22px ${FONT_MONO}`;
+    g.textAlign = 'center';
+    g.fillText('+348.2%', c1x + 636, c1y + 135);
+
+    // Animated smooth Bezier Chart
+    const chX = c1x + 48, chY = c1y + 230, chW = c1w - 96, chH = 240;
+    // Grid lines
+    g.strokeStyle = 'rgba(244,241,234,0.08)';
+    g.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) {
+      const yy = chY + (chH / 4) * i;
+      g.beginPath(); g.moveTo(chX, yy); g.lineTo(chX + chW, yy); g.stroke();
+    }
+    const vals = [0.18, 0.24, 0.21, 0.42, 0.36, 0.58, 0.50, 0.74, 0.66, 0.88, 0.82, 0.96];
+    const drawP = easeOutCubic(invLerp(0.15, 1.25, tl));
+    const pts = vals.map((v, i) => [
+      chX + (i / (vals.length - 1)) * chW,
+      chY + chH - v * chH * (0.94 + 0.06 * kick)
+    ]);
+
+    g.save();
+    g.beginPath();
+    g.rect(chX - 10, chY - 30, (chW + 20) * drawP, chH + 60);
+    g.clip();
+
+    // Area fill
+    g.beginPath();
+    g.moveTo(pts[0][0], chY + chH);
+    g.lineTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) {
+      const midX = (pts[i-1][0] + pts[i][0]) * 0.5;
+      g.bezierCurveTo(midX, pts[i-1][1], midX, pts[i][1], pts[i][0], pts[i][1]);
+    }
+    g.lineTo(pts[pts.length-1][0], chY + chH);
+    g.closePath();
+    const cg = g.createLinearGradient(0, chY, 0, chY + chH);
+    cg.addColorStop(0, 'rgba(59,240,255,0.34)');
+    cg.addColorStop(1, 'rgba(59,240,255,0.0)');
+    g.fillStyle = cg;
+    g.fill();
+
+    // Line stroke
+    g.beginPath();
+    g.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) {
+      const midX = (pts[i-1][0] + pts[i][0]) * 0.5;
+      g.bezierCurveTo(midX, pts[i-1][1], midX, pts[i][1], pts[i][0], pts[i][1]);
+    }
+    g.strokeStyle = C.cyan;
+    g.lineWidth = 4.5;
+    g.shadowColor = C.cyan;
+    g.shadowBlur = 18;
+    g.stroke();
+    g.restore();
+
+    // Tracking head dot
+    const lastIdx = Math.min(pts.length - 1, Math.floor(drawP * (pts.length - 1)));
+    const headPt = pts[lastIdx];
+    g.fillStyle = C.bone;
+    g.beginPath(); g.arc(headPt[0], headPt[1], 9 + kick * 3, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = C.cyan; g.lineWidth = 3; g.stroke();
+    g.restore();
+
+    // ---- Card 2: Radial Rings & Audio-Reactive Equalizer (Right) ----
+    const c2p = easeOutBack(invLerp(0.10, 0.56, tl), 1.35);
+    const c2x = 1185, c2y = 220 + (1 - c2p) * 110, c2w = 555, c2h = 540;
+    g.save();
+    g.shadowColor = 'rgba(0,0,0,0.65)'; g.shadowBlur = 55; g.shadowOffsetY = 26;
+    roundRect(g, c2x, c2y, c2w, c2h, 28);
+    g.fillStyle = 'rgba(17,21,31,0.88)';
+    g.fill();
+    g.shadowBlur = 0; g.shadowOffsetY = 0;
+    g.strokeStyle = 'rgba(244,241,234,0.16)';
+    g.lineWidth = 1.5;
+    g.stroke();
+
+    // Concentric Progress Rings
+    const ringCX = c2x + c2w / 2, ringCY = c2y + 185;
+    const rings = [
+      { r: 120, pct: 0.96, col: C.accent },
+      { r: 92,  pct: 0.84, col: C.cyan   },
+      { r: 64,  pct: 0.92, col: C.lime   },
+    ];
+    rings.forEach((rg, i) => {
+      const rp = easeOutExpo(invLerp(0.18 + i * 0.1, 1.15 + i * 0.1, tl));
+      g.strokeStyle = 'rgba(244,241,234,0.10)';
+      g.lineWidth = 14;
+      g.beginPath(); g.arc(ringCX, ringCY, rg.r, 0, Math.PI * 2); g.stroke();
+      g.strokeStyle = rg.col;
+      g.lineCap = 'round';
+      g.beginPath(); g.arc(ringCX, ringCY, rg.r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * rg.pct * rp); g.stroke();
+    });
+    g.fillStyle = C.bone;
+    g.font = `700 32px ${FONT_DISP}`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText('60 FPS', ringCX, ringCY);
+
+    // Live 24-bar Audio Equalizer driven by real soundtrack envelopes!
+    g.textAlign = 'left';
+    g.fillStyle = C.slate;
+    g.font = `700 15px ${FONT_MONO}`;
+    g.fillText('AUDIO REACTIVE SPECTRUM', c2x + 42, c2y + 356);
+
+    const bars = 24;
+    const eqX = c2x + 42, eqW = c2w - 84, eqBase = c2y + 492;
+    for (let i = 0; i < bars; i++) {
+      const bw = eqW / bars - 5;
+      const distC = Math.abs(i - bars / 2) / (bars / 2);
+      const val = clamp(
+        (0.18 + 0.72 * (1 - distC) * kick + 0.45 * lead * hash1(i * 7 + Math.floor(f / 2)))
+        * (0.65 + 0.35 * Math.sin(tl * 8 + i * 0.65)),
+        0.08, 1.0
+      );
+      const bh = val * 112;
+      g.fillStyle = i % 3 === 0 ? C.accent : (i % 3 === 1 ? C.cyan : C.bone);
+      roundRect(g, eqX + i * (bw + 5), eqBase - bh, bw, bh, 4);
+      g.fill();
+    }
+    g.restore();
+
+    // ---- Bottom Interactive Control Bar + Morphing Toggle Pills ----
+    const barP = easeOutBack(invLerp(0.18, 0.68, tl), 1.3);
+    const bx = 430, by = 810 + (1 - barP) * 60, bw = 1060, bh = 96;
+    g.save();
+    roundRect(g, bx, by, bw, bh, 48);
+    g.fillStyle = 'rgba(17,21,31,0.92)';
+    g.fill();
+    g.strokeStyle = 'rgba(244,241,234,0.18)'; g.lineWidth = 1.5; g.stroke();
+
+    // 3 Toggle Buttons synced to audio clicks at 10.35s, 10.85s, 11.35s (tl = 0.85, 1.35, 1.85)
+    const pills = [
+      { label: 'KINETIC ENGINE', clickT: 0.85, x: bx + 28 },
+      { label: 'AUDIO SYNC',     clickT: 1.35, x: bx + 372 },
+      { label: 'RENDER 60FPS',   clickT: 1.85, x: bx + 716 },
+    ];
+    pills.forEach(p => {
+      const on = tl >= p.clickT;
+      const flash = on ? Math.exp(-(tl - p.clickT) * 7) : 0;
+      roundRect(g, p.x, by + 18, 316, 60, 30);
+      g.fillStyle = on ? (flash > 0.3 ? C.bone : C.accent) : 'rgba(244,241,234,0.07)';
+      g.fill();
+      g.fillStyle = on ? (flash > 0.3 ? C.ink : C.bone) : C.slate;
+      g.font = `700 20px ${FONT_MONO}`;
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(on ? `●  ${p.label}` : `○  ${p.label}`, p.x + 158, by + 48);
+
+      // Expanding click ripple + vector confetti ticks!
+      if (tl >= p.clickT && tl < p.clickT + 0.65) {
+        const dt = tl - p.clickT;
+        g.save();
+        g.strokeStyle = C.lime;
+        g.globalAlpha = 1 - dt / 0.65;
+        g.lineWidth = 3;
+        g.beginPath();
+        g.arc(p.x + 158, by + 48, 22 + easeOutExpo(dt / 0.65) * 95, 0, Math.PI * 2);
+        g.stroke();
+        // Micro confetti burst
+        for (let k = 0; k < 10; k++) {
+          const cf = CONFETTI[k];
+          const px = p.x + 158 + Math.cos(cf.ang) * cf.spd * dt * 0.45;
+          const py = by + 48 + Math.sin(cf.ang) * cf.spd * dt * 0.45;
+          g.save();
+          g.translate(px, py); g.rotate(cf.spin * dt);
+          g.fillStyle = cf.col;
+          g.fillRect(-cf.len / 2, -cf.w / 2, cf.len, cf.w);
+          g.restore();
+        }
+        g.restore();
+      }
+    });
+
+    // Animated magnetic cursor gliding smoothly between buttons
+    let curX = bx + 186, curY = by + 48;
+    if (tl < 0.85) {
+      const q = easeInOutCubic(invLerp(0.15, 0.85, tl));
+      curX = lerp(bx - 120, pills[0].x + 158, q);
+      curY = lerp(by + 180, by + 48, q);
+    } else if (tl < 1.35) {
+      const q = easeInOutCubic(invLerp(0.92, 1.35, tl));
+      curX = lerp(pills[0].x + 158, pills[1].x + 158, q);
+    } else {
+      const q = easeInOutCubic(invLerp(1.42, 1.85, tl));
+      curX = lerp(pills[1].x + 158, pills[2].x + 158, q);
+    }
+    const clickSquish = Math.max(
+      tl >= 0.85 ? Math.exp(-(tl - 0.85) * 18) : 0,
+      tl >= 1.35 ? Math.exp(-(tl - 1.35) * 18) : 0,
+      tl >= 1.85 ? Math.exp(-(tl - 1.85) * 18) : 0,
+    );
+    g.save();
+    g.translate(curX, curY);
+    g.scale(1 - clickSquish * 0.25, 1 - clickSquish * 0.25);
+    g.fillStyle = C.bone;
+    g.strokeStyle = C.ink;
+    g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(0, 0); g.lineTo(0, 34); g.lineTo(10, 26); g.lineTo(19, 41);
+    g.lineTo(25, 37); g.lineTo(16, 22); g.lineTo(29, 21); g.closePath();
+    g.fill(); g.stroke();
+    g.restore();
+    g.restore();
+
+    // Section title
+    g.save();
+    g.fillStyle = C.accent;
+    g.font = `700 18px ${FONT_MONO}`;
+    g.textAlign = 'left';
+    g.fillText('05 / INTERACTIVE UI & MICRO-MOTION', 180, 162);
+    g.restore();
+
+    g.restore();
+  }
+
+  // =========================================================
+  // SCENE 6 (12.00 - 14.50s): LIQUID SILK FLOW & CONTOUR WAVES
+  // =========================================================
+  function scene6Liquid(g, t, f) {
+    const tl = t - 12.0; // 0 -> 2.5s
+    const kick = env('kick', f);
+    const tension = invLerp(0.8, 2.45, tl); // Riser build into THE DROP!
+
+    g.fillStyle = '#06060B';
+    g.fillRect(0, 0, W, H);
+
+    // Additive multi-layer aurora silk ribbons / harmonic waves
+    g.save();
+    g.globalCompositeOperation = 'screen';
+    const colors = [
+      { col: C.accent, amp: 205, freq: 2.1, spd: 2.9, yOff: -40, lw: 110, alpha: 0.34 },
+      { col: C.indigo, amp: 250, freq: 1.6, spd: -2.2, yOff: 55,  lw: 150, alpha: 0.36 },
+      { col: C.cyan,   amp: 175, freq: 2.8, spd: 3.6, yOff: 10,  lw: 72,  alpha: 0.32 },
+      { col: C.bone,   amp: 130, freq: 3.4, spd: -4.1, yOff: -15, lw: 14, alpha: 0.45 },
+    ];
+    for (const c of colors) {
+      g.beginPath();
+      for (let x = -40; x <= W + 40; x += 24) {
+        const u = x / W;
+        const y = CY + c.yOff
+          + Math.sin(u * Math.PI * 2 * c.freq + tl * c.spd) * c.amp * (0.85 + 0.35 * kick + 0.25 * tension)
+          + Math.sin(u * Math.PI * 4 * (c.freq * 0.7) - tl * c.spd * 1.4) * (55 + 45 * tension);
+        x === -40 ? g.moveTo(x, y) : g.lineTo(x, y);
+      }
+      g.strokeStyle = c.col;
+      g.globalAlpha = c.alpha + tension * 0.14;
+      g.lineWidth = c.lw * (1 + kick * 0.22);
+      g.lineCap = 'round';
+      g.stroke();
+    }
+    g.restore();
+
+    // Crisp topographic concentric contour ripples radiating on beat
+    g.save();
+    g.translate(CX, CY);
+    const numR = 14;
+    for (let i = 0; i < numR; i++) {
+      const prog = ((i / numR) + tl * (0.55 + tension * 0.65)) % 1;
+      const rad = 60 + prog * 1020;
+      g.beginPath();
+      for (let a = 0; a <= Math.PI * 2 + 0.05; a += 0.08) {
+        const wobble = 1 + 0.14 * Math.sin(a * 5 + tl * 3.5 + i) + 0.08 * Math.cos(a * 3 - tl * 4.2);
+        const px = Math.cos(a) * rad * wobble;
+        const py = Math.sin(a) * rad * wobble * 0.62;
+        a === 0 ? g.moveTo(px, py) : g.lineTo(px, py);
+      }
+      g.closePath();
+      g.strokeStyle = i % 3 === 0 ? C.accent : (i % 3 === 1 ? C.cyan : C.bone);
+      g.globalAlpha = (1 - prog) * (0.48 + 0.22 * kick);
+      g.lineWidth = 1.6 + (1 - prog) * 1.8;
+      g.stroke();
+    }
+    g.restore();
+
+    // Giant editorial serif "Flow" drifting with chromatic ghost layers
+    const drift = (tl - 1.2) * -85;
+    const suck = easeInExpo(invLerp(2.15, 2.50, tl));
+    const wordScale = (1 + kick * 0.04) * (1 - suck * 0.55);
+    g.save();
+    g.translate(CX + drift * 0.5, CY);
+    g.scale(wordScale, wordScale);
+    g.font = `italic 700 370px ${FONT_SERIF}`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    // Chromatic ghosts
+    g.globalAlpha = 0.45;
+    g.fillStyle = C.cyan;
+    g.fillText('Flow', -10 - tension * 12, 0);
+    g.fillStyle = C.accent;
+    g.fillText('Flow', 10 + tension * 12, 0);
+    // Hero white
+    g.globalAlpha = 0.96;
+    g.fillStyle = C.bone;
+    g.fillText('Flow', 0, 0);
+    g.restore();
+
+    // Riser tension progress bar + label
+    g.save();
+    g.fillStyle = C.bone;
+    g.font = `700 18px ${FONT_MONO}`;
+    g.textAlign = 'center';
+    trackedText(g, tension > 0.65 ? 'IMPACT IMMINENT  ///  DROP' : '06 / GENERATIVE HARMONICS', CX, 155, 8);
+    // Suck-in flash circle right before drop at 14.50s
+    if (tl > 2.26) {
+      const p = easeInExpo(invLerp(2.26, 2.50, tl));
+      g.fillStyle = C.lime;
+      g.beginPath();
+      g.arc(CX, CY, lerp(18, 1280, p), 0, Math.PI * 2);
+      g.fill();
+    }
+    g.restore();
+  }
+
+  // =========================================================
+  // SCENE 7 (14.50 - 17.00s): HYPER-CUT MONTAGE DROP (0.25s CUTS!)
+  // =========================================================
+  function scene7Drop(g, t, f) {
+    const tl = t - 14.5; // 0 -> 2.5s
+    const cutIdx = Math.floor(tl / 0.25); // 0..9
+    const ct = (tl % 0.25) / 0.25; // 0..1 within cut
+    const drop = env('drop', f);
+    const punch = 1 + (1 - easeOutExpo(ct)) * 0.16;
+
+    // 0..5: Rapid Brutalist Poster Flashes (0.25s each!)
+    g.textBaseline = 'middle';
+    if (cutIdx === 0) {
+      g.fillStyle = C.lime; g.fillRect(0, 0, W, H);
+      // Black diagonal hazard stripes (top & bottom symmetry)
+      g.fillStyle = C.ink;
+      for (let i = -2; i < 16; i++) {
+        g.save(); g.translate(i * 190 + ct * 90, 0); g.rotate(0.45);
+        g.fillRect(0, -120, 48, 260); g.restore();
+        g.save(); g.translate(i * 190 - ct * 90, H); g.rotate(0.45);
+        g.fillRect(0, -140, 48, 260); g.restore();
+      }
+      g.save(); g.translate(CX, CY); g.scale(punch, punch);
+      g.fillStyle = C.ink; g.font = `700 320px ${FONT_DISP}`;
+      trackedText(g, 'DESIGN', 0, 12, 22);
+      g.restore();
+    } else if (cutIdx === 1) {
+      g.fillStyle = C.accent; g.fillRect(0, 0, W, H);
+      // Rotating starburst rays
+      g.save(); g.translate(CX, CY); g.rotate(ct * 0.8);
+      g.fillStyle = 'rgba(244,241,234,0.16)';
+      for (let i = 0; i < 18; i++) {
+        g.rotate((Math.PI * 2) / 18);
+        g.beginPath(); g.moveTo(0, 0); g.lineTo(-42, -1400); g.lineTo(42, -1400); g.closePath(); g.fill();
+      }
+      g.restore();
+      g.save(); g.translate(CX, CY); g.scale(punch, punch);
+      g.fillStyle = C.bone; g.font = `700 285px ${FONT_DISP}`;
+      trackedText(g, 'ANIMATE', 0, 12, 16);
+      g.restore();
+    } else if (cutIdx === 2) {
+      g.fillStyle = C.bone; g.fillRect(0, 0, W, H);
+      // Background scrolling code fragments
+      g.fillStyle = 'rgba(10,11,14,0.11)';
+      g.font = `700 32px ${FONT_MONO}`; g.textAlign = 'left';
+      for (let r = 0; r < 24; r++) {
+        g.fillText(`const k = spring(t, 12, 6);  renderFrame(${f + r});  easeOutExpo(p);  matrix.rotateY(θ);`, -60 + (r % 2) * -180, r * 48);
+      }
+      g.save(); g.translate(CX, CY); g.scale(punch, punch);
+      g.fillStyle = C.ink; g.font = `700 350px ${FONT_DISP}`;
+      trackedText(g, 'CODE', 0, 12, 34);
+      g.restore();
+    } else if (cutIdx === 3) {
+      g.fillStyle = C.bg; g.fillRect(0, 0, W, H);
+      drawGrid(g, 'rgba(59,240,255,0.2)', 80, 1);
+      // Rapid wireframe 3D cube spin
+      const faces = [];
+      draw3DCube(g, faces, [0, 0, 0], 3.2, tl * 6, tl * 8, tl * 4, [15, 25, 45], C.cyan, 0.35);
+      for (const fc of faces) {
+        g.beginPath();
+        g.moveTo(fc.pts[0][0], fc.pts[0][1]);
+        for (let k = 1; k < 4; k++) g.lineTo(fc.pts[k][0], fc.pts[k][1]);
+        g.closePath();
+        g.fillStyle = fc.fill; g.fill();
+        g.strokeStyle = C.cyan; g.lineWidth = 3; g.stroke();
+      }
+      g.save(); g.translate(CX, CY); g.scale(punch, punch);
+      g.fillStyle = C.bone; g.font = `700 310px ${FONT_DISP}`;
+      trackedText(g, 'RENDER', 0, 12, 22);
+      g.restore();
+    } else if (cutIdx === 4) {
+      // Triple kinetic horizontal band cascade
+      const bands = [
+        { txt: 'MAKE', bg: C.ink,    fg: C.lime, y: 0 },
+        { txt: 'MOVE', bg: C.accent, fg: C.bone, y: 360 },
+        { txt: 'FEEL', bg: C.bone,   fg: C.ink,  y: 720 },
+      ];
+      bands.forEach((b, i) => {
+        g.fillStyle = b.bg; g.fillRect(0, b.y, W, 360);
+        g.save();
+        g.fillStyle = b.fg; g.font = `700 265px ${FONT_DISP}`; g.textBaseline = 'middle';
+        const dir = i % 2 === 0 ? 1 : -1;
+        trackedText(g, `${b.txt}   ${b.txt}   ${b.txt}`, CX + dir * (ct - 0.5) * 280, b.y + 188, 22);
+        g.restore();
+      });
+    } else if (cutIdx === 5) {
+      g.fillStyle = C.lime; g.fillRect(0, 0, W, H);
+      // Giant precision target rings + 60 FPS strobe
+      g.save(); g.translate(CX, CY);
+      g.strokeStyle = C.ink;
+      for (let i = 1; i <= 5; i++) {
+        g.lineWidth = i === 1 ? 16 : 6;
+        g.beginPath(); g.arc(0, 0, i * 165 + ct * 70, 0, Math.PI * 2); g.stroke();
+      }
+      g.scale(punch, punch);
+      g.fillStyle = C.ink; g.font = `700 310px ${FONT_DISP}`;
+      trackedText(g, '60 FPS', 0, 12, 18);
+      g.restore();
+    } else {
+      // 16.00 - 17.00s: QUAD-SCREEN SHOWCASE! All 4 disciplines playing simultaneously!
+      g.fillStyle = C.bg; g.fillRect(0, 0, W, H);
+      const qz = 1 + drop * 0.04;
+      g.save(); g.translate(CX, CY); g.scale(qz, qz); g.translate(-CX, -CY);
+
+      const drawQuad = (qx, qy, label, bgCol, drawFn) => {
+        g.save();
+        g.beginPath(); g.rect(qx, qy, W / 2, H / 2); g.clip();
+        g.fillStyle = bgCol; g.fillRect(qx, qy, W / 2, H / 2);
+        drawFn(qx + W / 4, qy + H / 4);
+        // Tag badge
+        roundRect(g, qx + 28, qy + 26, 210, 42, 21);
+        g.fillStyle = 'rgba(7,8,11,0.78)'; g.fill();
+        g.fillStyle = C.bone; g.font = `700 18px ${FONT_MONO}`;
+        g.textAlign = 'left'; g.textBaseline = 'middle';
+        g.fillText(label, qx + 48, qy + 47);
+        g.restore();
+      };
+
+      // Q1: Kinetic Type
+      drawQuad(0, 0, '01 / TYPE', C.bone, (cx, cy) => {
+        g.fillStyle = C.accent; g.fillRect(cx - 280, cy - 90, 560, 180);
+        g.fillStyle = C.ink; g.font = `700 155px ${FONT_DISP}`; g.textBaseline = 'middle';
+        trackedText(g, 'TYPE', cx, cy + 8, 22);
+      });
+      // Q2: 3D Cube
+      drawQuad(W / 2, 0, '02 / 3D', '#0A0D16', (cx, cy) => {
+        g.save(); g.translate(cx - CX, cy - CY);
+        const fs = [];
+        draw3DCube(g, fs, [0, 0, 0], 2.2, tl * 3.8, tl * 5.2, 0, [59, 240, 255], 'rgba(244,241,234,0.8)', 0.9);
+        fs.sort((a, b) => b.z - a.z);
+        for (const fc of fs) {
+          g.beginPath(); g.moveTo(fc.pts[0][0], fc.pts[0][1]);
+          for (let k = 1; k < 4; k++) g.lineTo(fc.pts[k][0], fc.pts[k][1]);
+          g.closePath(); g.fillStyle = fc.fill; g.fill(); g.strokeStyle = fc.stroke; g.lineWidth = 2; g.stroke();
+        }
+        g.restore();
+      });
+      // Q3: Morph Core
+      drawQuad(0, H / 2, '03 / MORPH', '#110B0A', (cx, cy) => {
+        for (let k = 3; k >= 0; k--) {
+          traceMorph(g, cx, cy, 110 + k * 42 + drop * 18, tl * 2.4 - k * 0.2, tl * 2);
+          if (k === 0) { g.fillStyle = C.accent; g.fill(); }
+          else { g.strokeStyle = 'rgba(244,241,234,0.4)'; g.lineWidth = 3; g.stroke(); }
+        }
+      });
+      // Q4: Wave Equalizer
+      drawQuad(W / 2, H / 2, '04 / AUDIO', '#0B1110', (cx, cy) => {
+        for (let i = 0; i < 16; i++) {
+          const h = 45 + Math.abs(Math.sin(tl * 16 + i * 0.7)) * 220 * (0.65 + 0.5 * drop);
+          g.fillStyle = i % 2 === 0 ? C.lime : C.cyan;
+          g.fillRect(cx - 255 + i * 32, cy - h / 2, 22, h);
+        }
+      });
+
+      // Crisp cross divider bars + blinking LIVE dot
+      g.strokeStyle = C.bg; g.lineWidth = 10;
+      g.beginPath(); g.moveTo(CX, 0); g.lineTo(CX, H); g.moveTo(0, CY); g.lineTo(W, CY); g.stroke();
+      g.strokeStyle = C.accent; g.lineWidth = 3;
+      g.beginPath(); g.moveTo(CX, 0); g.lineTo(CX, H); g.moveTo(0, CY); g.lineTo(W, CY); g.stroke();
+      g.restore();
+    }
+
+    // Impact white flash settling into Scene 8 (16.86 -> 17.00s)
+    if (tl > 2.36) {
+      const fp = easeInExpo(invLerp(2.36, 2.50, tl));
+      g.fillStyle = `rgba(244,241,234,${fp})`;
+      g.fillRect(0, 0, W, H);
+    }
+  }
+
+  // =========================================================
+  // SCENE 8 (17.00 - 20.00s): SIGNATURE RESOLVE (END CARD)
+  // =========================================================
+  function scene8Resolve(g, t, f) {
+    const tl = t - 17.0; // 0 -> 3.0s
+
+    g.fillStyle = C.bg;
+    g.fillRect(0, 0, W, H);
+
+    // Serene warm radial spotlight breathing softly
+    const glow = g.createRadialGradient(CX, CY - 45, 20, CX, CY - 45, 760);
+    glow.addColorStop(0, `rgba(255,59,31,${0.14 * (0.7 + 0.3 * Math.sin(tl * 2.2))})`);
+    glow.addColorStop(0.5, 'rgba(244,241,234,0.025)');
+    glow.addColorStop(1, 'rgba(7,8,11,0)');
+    g.fillStyle = glow;
+    g.fillRect(0, 0, W, H);
+
+    // Soft floating dust motes
+    g.save();
+    for (const d of DUST) {
+      const y = (d.y - tl * d.spd * 0.65 + H * 4) % H;
+      const a = d.a * (0.55 + 0.45 * Math.sin(tl * 2.4 + d.ph));
+      g.fillStyle = `rgba(244,241,234,${a})`;
+      g.beginPath(); g.arc(d.x, y, d.r, 0, Math.PI * 2); g.fill();
+    }
+    g.restore();
+
+    // Minimalist Celestial / Aperture "AG" Emblem
+    const eP = easeOutExpo(invLerp(0.05, 0.95, tl));
+    const emY = CY - 120;
+    g.save();
+    g.translate(CX, emY);
+    g.scale(0.88 + 0.12 * eP, 0.88 + 0.12 * eP);
+
+    // Outer razor orbit ring
+    g.strokeStyle = 'rgba(244,241,234,0.28)';
+    g.lineWidth = 2;
+    g.beginPath(); g.arc(0, 0, 92, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * eP); g.stroke();
+
+    // Inner vermilion arc sweep
+    g.save();
+    g.rotate(tl * 0.42);
+    g.strokeStyle = C.accent;
+    g.lineWidth = 5;
+    g.lineCap = 'round';
+    g.shadowColor = C.accent; g.shadowBlur = 24;
+    g.beginPath(); g.arc(0, 0, 74, 0, Math.PI * 1.28 * eP); g.stroke();
+    // Orbiting dot
+    const da = Math.PI * 1.28 * eP;
+    g.fillStyle = C.bone;
+    g.beginPath(); g.arc(Math.cos(da) * 74, Math.sin(da) * 74, 6, 0, Math.PI * 2); g.fill();
+    g.restore();
+
+    // Clean geometric "A" chevron monogram inside ring
+    g.globalAlpha = easeOutExpo(invLerp(0.2, 0.85, tl));
+    g.strokeStyle = C.bone;
+    g.lineWidth = 7;
+    g.lineJoin = 'round';
+    g.beginPath();
+    g.moveTo(-28, 30); g.lineTo(0, -34); g.lineTo(28, 30);
+    g.stroke();
+    g.fillStyle = C.accent;
+    g.beginPath(); g.arc(0, 12, 7.5, 0, Math.PI * 2); g.fill();
+    g.restore();
+
+    // Hero Name: ANTIGRAVITY with silky expanding tracking
+    const nameP = easeOutExpo(invLerp(0.24, 1.15, tl));
+    const tracking = 16 + easeOutCubic(invLerp(0.25, 2.8, tl)) * 22;
+    g.save();
+    g.beginPath();
+    g.rect(0, CY + 2, W, 130);
+    g.clip();
+    g.globalAlpha = nameP;
+    g.fillStyle = C.bone;
+    g.font = `700 108px ${FONT_DISP}`;
+    g.textBaseline = 'middle';
+    trackedText(g, 'ANTIGRAVITY', CX, CY + 66 + (1 - nameP) * 95, tracking);
+    g.restore();
+
+    // Expanding vermilion hairline rule
+    const ruleW = easeOutExpo(invLerp(0.45, 1.15, tl)) * 520;
+    g.fillStyle = C.accent;
+    g.fillRect(CX - ruleW / 2, CY + 138, ruleW, 3);
+
+    // Subtitle
+    const subP = easeOutExpo(invLerp(0.58, 1.35, tl));
+    g.save();
+    g.globalAlpha = subP * 0.88;
+    g.fillStyle = C.bone;
+    g.font = `400 24px ${FONT_MONO}`;
+    trackedText(g, 'MOTION DESIGN  ·  CODE  ·  DIRECTION', CX, CY + 188 + (1 - subP) * 20, 8);
+    g.restore();
+
+    // Subtle footer spec line
+    const ftP = easeOutExpo(invLerp(0.82, 1.55, tl));
+    g.save();
+    g.globalAlpha = ftP * 0.48;
+    g.fillStyle = C.slate;
+    g.font = `400 17px ${FONT_MONO}`;
+    trackedText(g, 'SHOWREEL 2026   •   1920 × 1080   •   60 FPS', CX, H - 86, 6);
+    g.restore();
+
+    // Residual white flash decay from transition into Scene 8 (0 -> 0.28s)
+    if (tl < 0.28) {
+      g.fillStyle = `rgba(244,241,234,${Math.pow(1 - tl / 0.28, 2.2)})`;
+      g.fillRect(0, 0, W, H);
+    }
+
+    // Gentle cinema fade-out to obsidian (2.45 -> 3.00s)
+    if (tl > 2.45) {
+      const fo = easeInCubic(invLerp(2.45, 3.00, tl));
+      g.fillStyle = `rgba(7,8,11,${fo})`;
+      g.fillRect(0, 0, W, H);
+    }
+  }
+
+  // =========================================================
+  // GLOBAL CINEMA VIEWFINDER HUD + POST-PROCESSING
+  // =========================================================
+  function getSceneLabel(t) {
+    if (t < 2.0)  return ['01 / IGNITION', false];
+    if (t < 4.5)  return ['02 / SWISS TYPE', true];
+    if (t < 7.0)  return ['03 / MORPH PHYSICS', false];
+    if (t < 9.5)  return ['04 / 3D SCULPTURE', false];
+    if (t < 12.0) return ['05 / UI MICRO-MOTION', false];
+    if (t < 14.5) return ['06 / LIQUID FLOW', false];
+    if (t < 17.0) {
+      const cutIdx = Math.floor((t - 14.5) / 0.25);
+      const isLightCut = (cutIdx === 0 || cutIdx === 2 || cutIdx === 5);
+      return ['07 / HYPER-CUT DROP', isLightCut];
+    }
+    return ['08 / RESOLVE', false];
+  }
+
+  function formatSMPTE(frameIdx) {
+    const sec = Math.floor(frameIdx / FPS);
+    const fr = frameIdx % FPS;
+    return `00:00:${String(sec).padStart(2, '0')}:${String(fr).padStart(2, '0')}`;
+  }
+
+  function drawViewfinderHUD(g, t, f) {
+    // Gracefully hide during Quad-Screen (16.0-17.0s) and End Card (17.0-20.0s)
+    const hudA = t >= 15.98 ? 0 : (t < 0.2 ? t / 0.2 : 1);
+    if (hudA <= 0.01) return;
+
+    const [label, isLight] = getSceneLabel(t);
+    const col = isLight ? 'rgba(10,11,14,0.72)' : 'rgba(244,241,234,0.68)';
+    const brk = isLight ? 'rgba(10,11,14,0.38)' : 'rgba(244,241,234,0.34)';
+
+    g.save();
+    g.globalAlpha = hudA;
+
+    // Subtle corner L-brackets
+    const m = 44, l = 24;
+    g.strokeStyle = brk; g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(m, m + l); g.lineTo(m, m); g.lineTo(m + l, m);
+    g.moveTo(W - m - l, m); g.lineTo(W - m, m); g.lineTo(W - m, m + l);
+    g.moveTo(m, H - m - l); g.lineTo(m, H - m); g.lineTo(m + l, H - m);
+    g.moveTo(W - m - l, H - m); g.lineTo(W - m, H - m); g.lineTo(W - m, H - m - l);
+    g.stroke();
+
+    // Top-left brand + REC dot
+    const blink = Math.sin(t * Math.PI * 4) > 0;
+    g.fillStyle = blink ? C.accent : (isLight ? 'rgba(10,11,14,0.25)' : 'rgba(244,241,234,0.25)');
+    g.beginPath(); g.arc(76, 68, 5, 0, Math.PI * 2); g.fill();
+    g.fillStyle = col;
+    g.font = `700 15px ${FONT_MONO}`;
+    g.textAlign = 'left'; g.textBaseline = 'middle';
+    g.fillText('AG  //  REEL 2026', 92, 69);
+
+    // Top-right SMPTE timecode
+    g.textAlign = 'right';
+    g.fillText(formatSMPTE(f), W - 76, 69);
+
+    // Bottom-left scene label
+    g.textAlign = 'left';
+    g.fillText(label, 76, H - 68);
+
+    // Bottom-right thin progress bar
+    const pw = 220, px = W - 76 - pw, py = H - 70;
+    g.fillStyle = isLight ? 'rgba(10,11,14,0.16)' : 'rgba(244,241,234,0.18)';
+    g.fillRect(px, py, pw, 3);
+    g.fillStyle = C.accent;
+    g.fillRect(px, py, pw * (t / DURATION), 3);
+
+    g.restore();
+  }
+
+  // =========================================================
+  // MASTER FRAME RENDERER
+  // =========================================================
+  function renderFrame(frameIdx) {
+    const f = Math.max(0, Math.min(TOTAL_FRAMES - 1, frameIdx | 0));
+    const t = f / FPS;
+    const kick = env('kick', f);
+    const snare = env('snare', f);
+    const drop = env('drop', f);
+
+    // Decide impact camera shake & RGB chromatic aberration strength
+    const isTrans =
+      Math.abs(t - 0.50) < 0.08 || Math.abs(t - 1.00) < 0.08 || Math.abs(t - 1.50) < 0.08 ||
+      Math.abs(t - 2.00) < 0.12 || Math.abs(t - 4.50) < 0.10 || Math.abs(t - 7.00) < 0.10 ||
+      Math.abs(t - 9.50) < 0.16 || Math.abs(t - 12.00) < 0.10 || Math.abs(t - 14.50) < 0.14 ||
+      Math.abs(t - 17.00) < 0.10;
+    const inDrop = (t >= 14.5 && t < 16.92);
+    const abStrength = (isTrans ? 7 : 0) + (inDrop ? drop * 11 : 0) + (t >= 13.5 && t < 14.48 ? 4 : 0);
+
+    const shakeMag = (inDrop ? 12 * drop : 0) + (isTrans && t < 16.9 ? 5.5 : 0);
+    const sx = (hash1(f * 13.3) - 0.5) * 2 * shakeMag;
+    const sy = (hash1(f * 27.7) - 0.5) * 2 * shakeMag;
+    const camZoom = (t < 17.0 ? 1 + kick * 0.011 + snare * 0.006 : 1);
+
+    // Render active scene into offscreen buffer
+    bctx.save();
+    bctx.setTransform(1, 0, 0, 1, 0, 0);
+    bctx.translate(CX + sx, CY + sy);
+    bctx.scale(camZoom, camZoom);
+    bctx.translate(-CX, -CY);
+
+    if (t < 2.0)       scene1Ignition(bctx, t, f);
+    else if (t < 4.5)  scene2Swiss(bctx, t, f);
+    else if (t < 7.0)  scene3Morph(bctx, t, f);
+    else if (t < 9.5)  scene4Sculpture3D(bctx, t, f);
+    else if (t < 12.0) scene5UI(bctx, t, f);
+    else if (t < 14.5) scene6Liquid(bctx, t, f);
+    else if (t < 17.0) scene7Drop(bctx, t, f);
+    else               scene8Resolve(bctx, t, f);
+
+    bctx.restore();
+
+    // Composite to main canvas (with optional RGB chromatic aberration split!)
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.drawImage(bufCanvas, 0, 0);
+
+    const inLightScene = (t >= 2.02 && t < 4.46);
+    if (abStrength > 1.2 && !inLightScene) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = Math.min(0.28, abStrength * 0.022);
+      ctx.drawImage(bufCanvas, -abStrength, 0);
+      ctx.drawImage(bufCanvas, abStrength, 0);
+      ctx.restore();
+    }
+
+    // Subtle cinema viewfinder HUD
+    drawViewfinderHUD(ctx, t, f);
+
+    // Subtle edge vignette
+    const vg = ctx.createRadialGradient(CX, CY, H * 0.36, CX, CY, W * 0.72);
+    vg.addColorStop(0, 'rgba(0,0,0,0)');
+    vg.addColorStop(1, 'rgba(0,0,0,0.42)');
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle pre-rendered analog film grain (skip on final black fade)
+    if (t < 19.75) {
+      const tile = grainTiles[f % grainTiles.length];
+      const ox = Math.floor(hash1(f * 5.1) * GRAIN_SIZE);
+      const oy = Math.floor(hash1(f * 9.7) * GRAIN_SIZE);
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      for (let gx = -ox; gx < W; gx += GRAIN_SIZE) {
+        for (let gy = -oy; gy < H; gy += GRAIN_SIZE) {
+          ctx.drawImage(tile, gx, gy);
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  window.renderFrame = renderFrame;
+  window.TOTAL_FRAMES = TOTAL_FRAMES;
+  window.FPS = FPS;
+
+  // Detect headless render mode
+  const params = new URLSearchParams(location.search);
+  if (params.has('headless')) {
+    document.body.classList.add('headless');
+    renderFrame(0);
+    return;
+  }
+
+  // Interactive browser preview mode
+  const playBtn = document.getElementById('playBtn');
+  const scrub = document.getElementById('scrub');
+  const tcEl = document.getElementById('tc');
+  const aud = document.getElementById('aud');
+  let playing = false;
+  let curFrame = 0;
+
+  fetch('output/beat_data.json').then(r => r.ok ? r.json() : null).then(d => {
+    if (d) window.BEAT_DATA = d;
+    renderFrame(curFrame);
+  }).catch(() => renderFrame(curFrame));
+
+  function tick() {
+    if (!playing) return;
+    const t = aud.currentTime;
+    if (t >= DURATION || aud.ended) {
+      playing = false; playBtn.textContent = 'Play'; curFrame = TOTAL_FRAMES - 1;
+      renderFrame(curFrame); return;
+    }
+    curFrame = Math.min(TOTAL_FRAMES - 1, Math.floor(t * FPS));
+    scrub.value = curFrame;
+    tcEl.textContent = `00:${String(Math.floor(t)).padStart(2,'0')}.${String(Math.floor((t%1)*100)).padStart(2,'0')}`;
+    renderFrame(curFrame);
+    requestAnimationFrame(tick);
+  }
+  playBtn.addEventListener('click', () => {
+    if (playing) {
+      aud.pause(); playing = false; playBtn.textContent = 'Play';
+    } else {
+      if (aud.currentTime >= DURATION - 0.05) aud.currentTime = 0;
+      aud.play().catch(() => {});
+      playing = true; playBtn.textContent = 'Pause';
+      requestAnimationFrame(tick);
+    }
+  });
+  scrub.addEventListener('input', () => {
+    curFrame = parseInt(scrub.value, 10) || 0;
+    const t = curFrame / FPS;
+    aud.currentTime = t;
+    tcEl.textContent = `00:${String(Math.floor(t)).padStart(2,'0')}.${String(Math.floor((t%1)*100)).padStart(2,'0')}`;
+    renderFrame(curFrame);
+  });
+  renderFrame(0);
+})();
+</script>
+</body>
+</html>
